@@ -10,6 +10,25 @@
 namespace flutter {
 namespace {
 std::atomic<int64_t> next_native_id{INT64_C(1) << 40};
+// Shares the immediate-context lock with ANGLE, including other Flutter
+// engines.
+class ScopedD3DLock {
+ public:
+  // Serializes direct DXGI calls with protected D3D11 context operations.
+  explicit ScopedD3DLock(ID3D11Multithread* multithread)
+      : multithread_(multithread) {
+    multithread_->Enter();
+  }
+  // Releases the device lock before any subsequent EGL entry point.
+  ~ScopedD3DLock() { multithread_->Leave(); }
+  // Documents the non-copyable device-lock lifetime.
+  ScopedD3DLock(const ScopedD3DLock&) = delete;
+  // Prevents accidental duplication of one critical-section acquisition.
+  ScopedD3DLock& operator=(const ScopedD3DLock&) = delete;
+
+ private:
+  ID3D11Multithread* multithread_;
+};
 // Logs a COM failure at the operation that caused it.
 bool CheckCompositionResult(HRESULT result, int line) {
   if (FAILED(result)) {
@@ -33,6 +52,10 @@ std::shared_ptr<NativeComposition> NativeComposition::Create(
 // Initializes a topmost composition target on the Flutter child window.
 bool NativeComposition::Initialize(HWND window, ID3D11Device* device) {
   d3d_device_ = device;
+  ComPtr<ID3D11DeviceContext> context;
+  device->GetImmediateContext(&context);
+  if (!CHECK_COM(context.As(&d3d_multithread_)))
+    return false;
   ComPtr<IDXGIDevice> dxgi;
   ComPtr<IDXGIAdapter> adapter;
   return CHECK_COM(device->QueryInterface(IID_PPV_ARGS(&dxgi))) &&
@@ -107,6 +130,7 @@ bool NativeComposition::PrepareFlutterVisual(size_t index,
   auto& layer = flutter_visuals_[index];
   if (layer.swap_chain && layer.width == width && layer.height == height)
     return true;
+  ScopedD3DLock device_lock(d3d_multithread_.Get());
   FlutterVisual replacement;
   DXGI_SWAP_CHAIN_DESC1 desc = {};
   desc.Width = width;
@@ -261,13 +285,21 @@ bool NativeComposition::Present(
         return false;
       auto& backing = flutter_visuals_[backing_index++];
       ComPtr<ID3D11Texture2D> buffer;
-      if (!CHECK_COM(backing.swap_chain->GetBuffer(0, IID_PPV_ARGS(&buffer))))
-        return false;
+      {
+        ScopedD3DLock device_lock(d3d_multithread_.Get());
+        if (!CHECK_COM(backing.swap_chain->GetBuffer(0, IID_PPV_ARGS(&buffer))))
+          return false;
+      }
+      // EGL takes ANGLE's global lock before entering the D3D context. Never
+      // hold the D3D lock across draw, or another engine can invert that order.
       if (!draw(layer, buffer.Get()))
         return false;
       DXGI_PRESENT_PARAMETERS present = {};
-      if (!CHECK_COM(backing.swap_chain->Present1(0, 0, &present)))
-        return false;
+      {
+        ScopedD3DLock device_lock(d3d_multithread_.Get());
+        if (!CHECK_COM(backing.swap_chain->Present1(0, 0, &present)))
+          return false;
+      }
       visual = backing.visual;
       if (!CHECK_COM(visual->SetOffsetX(static_cast<float>(layer.offset.x))) ||
           !CHECK_COM(visual->SetOffsetY(static_cast<float>(layer.offset.y))))

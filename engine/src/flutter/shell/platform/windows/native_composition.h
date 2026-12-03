@@ -4,6 +4,7 @@
 #ifndef FLUTTER_SHELL_PLATFORM_WINDOWS_NATIVE_COMPOSITION_H_
 #define FLUTTER_SHELL_PLATFORM_WINDOWS_NATIVE_COMPOSITION_H_
 #include <d3d11.h>
+#include <d3d11_4.h>
 #include <dcomp.h>
 #include <dxgi1_2.h>
 #include <wrl/client.h>
@@ -59,6 +60,7 @@ class NativeComposition {
   ComPtr<IDCompositionTarget> target_;
   ComPtr<IDCompositionVisual> root_;
   ComPtr<ID3D11Device> d3d_device_;
+  ComPtr<ID3D11Multithread> d3d_multithread_;
   ComPtr<IDXGIFactory2> factory_;
   std::unordered_map<int64_t, NativeVisual> native_visuals_;
   std::vector<FlutterVisual> flutter_visuals_;

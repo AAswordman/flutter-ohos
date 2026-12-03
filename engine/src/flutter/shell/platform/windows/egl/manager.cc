@@ -4,6 +4,7 @@
 
 #include "flutter/shell/platform/windows/egl/manager.h"
 
+#include <d3d11_4.h>
 #include <vector>
 
 #include "flutter/fml/logging.h"
@@ -29,6 +30,10 @@ Manager::Manager(GpuPreference gpu_preference) {
   if (!InitializeDisplay(gpu_preference)) {
     return;
   }
+
+  // ANGLE shares its D3D11 device across engines; protect it before creating
+  // contexts or starting rendering.
+  InitializeDevice();
 
   if (!InitializeConfig()) {
     return;
@@ -252,7 +257,16 @@ bool Manager::InitializeDevice() {
     return false;
   }
 
-  resolved_device_ = reinterpret_cast<ID3D11Device*>(angle_device);
+  Microsoft::WRL::ComPtr<ID3D11Device> device =
+      reinterpret_cast<ID3D11Device*>(angle_device);
+  Microsoft::WRL::ComPtr<ID3D11DeviceContext> context;
+  device->GetImmediateContext(&context);
+  Microsoft::WRL::ComPtr<ID3D11Multithread> multithread;
+  if (!context || FAILED(context.As(&multithread))) {
+    return false;
+  }
+  multithread->SetMultithreadProtected(TRUE);
+  resolved_device_ = std::move(device);
   return true;
 }
 
