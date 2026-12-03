@@ -6,7 +6,7 @@ on:
         description: 'Release version for the engine archives'
         required: true
         type: string
-        default: '3.41.10-ohos-0.0.2-beta.operit.10'
+        default: '3.41.10-ohos-0.0.2-beta.operit.14'
       publish:
         description: 'Publish artifacts from a matching release tag'
         required: true
@@ -92,7 +92,7 @@ jobs:
         with:
           tag_name: ${{ inputs.release_tag }}
           name: Flutter ${{ inputs.release_tag }}
-          body_path: docs/engine/operit-10-release.md
+          body_path: docs/engine/operit-14-release.md
           fail_on_unmatched_files: true
           files: |
             release-assets/*.zip
