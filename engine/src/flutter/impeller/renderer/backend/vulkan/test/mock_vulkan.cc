@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -105,6 +106,15 @@ class MockDevice final {
   std::vector<std::unique_ptr<MockCommandPool>> command_pools_
       IPLR_GUARDED_BY(commmand_pools_mutex_);
 };
+
+Mutex g_devices_mutex;
+std::unordered_set<VkDevice> g_devices IPLR_GUARDED_BY(g_devices_mutex);
+
+void RecordDeviceCall(VkDevice device, const char* function) {
+  Lock lock(g_devices_mutex);
+  FML_CHECK(g_devices.contains(device)) << function << " called on a dead device";
+  reinterpret_cast<MockDevice*>(device)->AddCalledFunction(function);
+}
 
 void noop() {}
 
@@ -217,6 +227,8 @@ VkResult vkCreateDevice(VkPhysicalDevice physicalDevice,
                         const VkAllocationCallbacks* pAllocator,
                         VkDevice* pDevice) {
   *pDevice = reinterpret_cast<VkDevice>(new MockDevice());
+  Lock lock(g_devices_mutex);
+  g_devices.insert(*pDevice);
   return VK_SUCCESS;
 }
 
@@ -399,8 +411,10 @@ VkResult vkCreateGraphicsPipelines(
 
 void vkDestroyDevice(VkDevice device, const VkAllocationCallbacks* pAllocator) {
   MockDevice* mock_device = reinterpret_cast<MockDevice*>(device);
+  Lock lock(g_devices_mutex);
+  FML_CHECK(g_devices.erase(device) == 1u);
   mock_device->AddCalledFunction("vkDestroyDevice");
-  delete reinterpret_cast<MockDevice*>(device);
+  delete mock_device;
 }
 
 void vkDestroyPipeline(VkDevice device,
@@ -791,15 +805,13 @@ VkResult vkCreateFramebuffer(VkDevice device,
 void vkDestroyFramebuffer(VkDevice device,
                           VkFramebuffer framebuffer,
                           const VkAllocationCallbacks* pAllocator) {
-  MockDevice* mock_device = MockDevice::Unwrap(device);
-  mock_device->AddCalledFunction("vkDestroyFramebuffer");
+  RecordDeviceCall(device, "vkDestroyFramebuffer");
 }
 
 void vkDestroyRenderPass(VkDevice device,
                          VkRenderPass renderPass,
                          const VkAllocationCallbacks* pAllocator) {
-  MockDevice* mock_device = MockDevice::Unwrap(device);
-  mock_device->AddCalledFunction("vkDestroyRenderPass");
+  RecordDeviceCall(device, "vkDestroyRenderPass");
 }
 
 VkResult vkCreateSampler(VkDevice device,
@@ -814,8 +826,7 @@ VkResult vkCreateSampler(VkDevice device,
 void vkDestroySampler(VkDevice device,
                       VkSampler sampler,
                       const VkAllocationCallbacks* pAllocator) {
-  MockDevice* mock_device = MockDevice::Unwrap(device);
-  mock_device->AddCalledFunction("vkDestroySampler");
+  RecordDeviceCall(device, "vkDestroySampler");
 }
 
 VkResult vkCreateSamplerYcbcrConversion(
@@ -832,8 +843,7 @@ VkResult vkCreateSamplerYcbcrConversion(
 void vkDestroySamplerYcbcrConversion(VkDevice device,
                                      VkSamplerYcbcrConversion ycbcrConversion,
                                      const VkAllocationCallbacks* pAllocator) {
-  MockDevice* mock_device = MockDevice::Unwrap(device);
-  mock_device->AddCalledFunction("vkDestroySamplerYcbcrConversion");
+  RecordDeviceCall(device, "vkDestroySamplerYcbcrConversion");
 }
 
 void vkTrimCommandPool(VkDevice device,
