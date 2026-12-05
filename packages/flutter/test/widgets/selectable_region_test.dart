@@ -55,6 +55,51 @@ void main() {
   }
 
   group('SelectableRegion', () {
+    testWidgets('adjusts a hidden selection edge after the opposite child unregisters', (
+      WidgetTester tester,
+    ) async {
+      final delegate = StaticSelectionContainerDelegate();
+      addTearDown(delegate.dispose);
+      final startKey = UniqueKey();
+      final endKey = UniqueKey();
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: SelectionContainer(
+            delegate: delegate,
+            child: Column(
+              children: <Widget>[
+                SelectAllWidget(key: startKey, child: const SizedBox.square(dimension: 20)),
+                SelectAllWidget(key: endKey, child: const SizedBox.square(dimension: 20)),
+              ],
+            ),
+          ),
+        ),
+      );
+      final RenderSelectAll start = tester.renderObject<RenderSelectAll>(find.byKey(startKey));
+      final RenderSelectAll end = tester.renderObject<RenderSelectAll>(find.byKey(endKey));
+      delegate.dispatchSelectionEvent(const SelectAllSelectionEvent());
+      for (final child in <RenderSelectAll>[start, end]) {
+        child.value = SelectionGeometry(
+          startSelectionPoint: child.value.startSelectionPoint,
+          status: SelectionStatus.uncollapsed,
+          hasContent: true,
+        );
+      }
+      expect(delegate.value.startSelectionPoint, isNotNull);
+      expect(delegate.value.endSelectionPoint, isNull);
+
+      start.registrar = null;
+      final Offset position = tester.getCenter(find.byKey(endKey));
+      expect(
+        delegate.dispatchSelectionEvent(SelectionEdgeUpdateEvent.forEnd(globalPosition: position)),
+        SelectionResult.end,
+      );
+      delegate.dispatchSelectionEvent(SelectionEdgeUpdateEvent.forStart(globalPosition: position));
+      expect(delegate.value.hasSelection, isTrue);
+      await tester.pumpWidget(const SizedBox());
+    });
+
     testWidgets('mouse selection single click sends correct events', (WidgetTester tester) async {
       final spy = UniqueKey();
       await tester.pumpWidget(

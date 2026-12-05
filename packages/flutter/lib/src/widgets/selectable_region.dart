@@ -3317,31 +3317,20 @@ abstract class MultiSelectableSelectionContainerDelegate extends SelectionContai
       return true;
     }());
     SelectionResult? finalResult;
-    // Determines if the edge being adjusted is within the current viewport.
-    //  - If so, we begin the search for the new selection edge position at the
-    //    currentSelectionEndIndex/currentSelectionStartIndex.
-    //  - If not, we attempt to locate the new selection edge starting from
-    //    the opposite end.
-    //  - If neither edge is in the current viewport, the search for the new
-    //    selection edge position begins at 0.
-    //
-    // This can happen when there is a scrollable child and the edge being adjusted
-    // has been scrolled out of view.
-    final isCurrentEdgeWithinViewport = isEnd
-        ? _selectionGeometry.endSelectionPoint != null
-        : _selectionGeometry.startSelectionPoint != null;
-    final isOppositeEdgeWithinViewport = isEnd
-        ? _selectionGeometry.startSelectionPoint != null
-        : _selectionGeometry.endSelectionPoint != null;
-    int newIndex = switch ((isEnd, isCurrentEdgeWithinViewport, isOppositeEdgeWithinViewport)) {
-      (true, true, true) => currentSelectionEndIndex,
-      (true, true, false) => currentSelectionEndIndex,
-      (true, false, true) => currentSelectionStartIndex,
-      (true, false, false) => 0,
-      (false, true, true) => currentSelectionStartIndex,
-      (false, true, false) => currentSelectionStartIndex,
-      (false, false, true) => currentSelectionEndIndex,
-      (false, false, false) => 0,
+    final int currentIndex = isEnd ? currentSelectionEndIndex : currentSelectionStartIndex;
+    final int oppositeIndex = isEnd ? currentSelectionStartIndex : currentSelectionEndIndex;
+    final SelectionPoint? currentPoint = isEnd
+        ? _selectionGeometry.endSelectionPoint
+        : _selectionGeometry.startSelectionPoint;
+    final SelectionPoint? oppositePoint = isEnd
+        ? _selectionGeometry.startSelectionPoint
+        : _selectionGeometry.endSelectionPoint;
+    // An edge can remain in the cached geometry until the scheduled update
+    // after its selectable unregisters. Only start from a registered edge.
+    int newIndex = switch ((currentPoint, oppositePoint, oppositeIndex)) {
+      (final SelectionPoint _, _, _) => currentIndex,
+      (_, final SelectionPoint _, >= 0) => oppositeIndex,
+      _ => 0,
     };
     bool? forward;
     late SelectionResult currentSelectableResult;
