@@ -38,7 +38,7 @@ raw_ptr<const Sampler> SamplerLibraryVK::GetSampler(
   }
   samplers_.push_back(std::make_pair(
       p_key,
-      std::make_shared<SamplerVK>(device_holder->GetDevice(), desc_copy)));
+      std::make_shared<SamplerVK>(device_holder, desc_copy)));
   return raw_ptr(samplers_.back().second);
 }
 

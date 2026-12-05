@@ -10,6 +10,10 @@
 #include "impeller/renderer/backend/vulkan/android/ahb_texture_source_vk.h"
 #include "impeller/renderer/backend/vulkan/context_vk.h"
 #include "impeller/renderer/backend/vulkan/surface_context_vk.h"
+#include "impeller/renderer/backend/vulkan/texture_vk.h"
+#include "impeller/renderer/command_buffer.h"
+#include "impeller/renderer/render_pass.h"
+#include "impeller/renderer/render_target.h"
 #include "impeller/toolkit/android/hardware_buffer.h"
 #include "impeller/toolkit/android/surface_transaction.h"
 
@@ -92,6 +96,43 @@ TEST(AndroidVulkanTest, CanImportWithYUB) {
   EXPECT_NE(source.GetYUVConversion(), nullptr);
 
   context_vk->Shutdown();
+}
+
+TEST(AndroidVulkanTest, TextureSourceDeleteAfterContextDelete) {
+  if (!HardwareBuffer::IsAvailableOnPlatform()) {
+    GTEST_SKIP() << "Hardware buffers are not supported on this platform.";
+  }
+
+  HardwareBufferDescriptor desc;
+  desc.size = ISize{16, 16};
+  desc.format = HardwareBufferFormat::kR8G8B8A8UNormInt;
+  desc.usage = HardwareBufferUsageFlags::kFrameBufferAttachment;
+  auto context = CreateContext();
+  ASSERT_TRUE(context);
+  auto source = std::make_shared<AHBTextureSourceVK>(
+      context, std::make_unique<HardwareBuffer>(desc),
+      /*is_swapchain_image=*/false);
+  ASSERT_TRUE(source->IsValid());
+
+  {
+    ColorAttachment color;
+    color.texture = std::make_shared<TextureVK>(context, source);
+    RenderTarget target;
+    target.SetColorAttachment(color, 0);
+    auto command_buffer = context->CreateCommandBuffer();
+    ASSERT_TRUE(command_buffer);
+    auto pass = command_buffer->CreateRenderPass(target);
+    ASSERT_TRUE(pass);
+    ASSERT_TRUE(pass->EncodeCommands());
+  }
+  ASSERT_TRUE(source->GetCachedFrameData(SampleCount::kCount1).framebuffer);
+
+  std::weak_ptr<DeviceHolderVK> device =
+      ContextVK::Cast(*context).GetDeviceHolder();
+  context->Shutdown();
+  context.reset();
+  EXPECT_TRUE(device.expired());
+  source.reset();
 }
 
 }  // namespace impeller::android::testing

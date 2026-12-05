@@ -153,6 +153,11 @@ class TextureSourceVK {
 
   explicit TextureSourceVK(TextureDescriptor desc);
 
+  /// Clear cached framebuffers and render passes before subclass members
+  /// release their VkImageView or DeviceHolderVK references.
+  /// Only call from subclass destructors. The cache is not synchronized.
+  void ResetFrameData() { frame_data_ = {}; }
+
  private:
   std::array<FramebufferAndRenderPass, 2> frame_data_;
   mutable vk::ImageLayout layout_ = vk::ImageLayout::eUndefined;
