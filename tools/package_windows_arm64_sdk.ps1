@@ -35,6 +35,23 @@ Set-Content -LiteralPath "$cache/flutter_sdk_ohos.stamp" -Value $ohosAbi -Encodi
 Set-Content -LiteralPath "$cache/font-subset.stamp" -Value $engineAbi -Encoding ascii
 Set-Content -LiteralPath "$cache/windows-sdk.stamp" -Value $EngineRelease -Encoding ascii
 
+# The Flutter storage path lacks the Windows ARM64 archive for this engine.
+# Dart 3.11.5's release archive has the exact Dart revision in the engine DEPS.
+$desktop = Join-Path $cache 'artifacts/engine/desktop-compiler'
+$desktopHostArchive = Join-Path $env:RUNNER_TEMP 'dartsdk-windows-arm64-release.zip'
+$desktopHostUri = 'https://storage.googleapis.com/dart-archive/channels/stable/release/3.11.5/sdk/dartsdk-windows-arm64-release.zip'
+curl.exe --fail --location --retry 3 --output $desktopHostArchive $desktopHostUri
+if ((Get-FileHash -LiteralPath $desktopHostArchive -Algorithm SHA256).Hash -ne 'e386a4820174d56d528778f1fe20565673900e352652d718c35bebe0be211418') {
+  throw 'Desktop Dart SDK checksum mismatch.'
+}
+Expand-Archive -LiteralPath $desktopHostArchive -DestinationPath $desktop
+foreach ($sdk in 'flutter_patched_sdk','flutter_patched_sdk_product') {
+  $kernelArchive = Join-Path $env:RUNNER_TEMP "$sdk.zip"
+  curl.exe --fail --location --retry 3 --output $kernelArchive "https://storage.googleapis.com/flutter_infra_release/flutter/$engineAbi/$sdk.zip"
+  Expand-Archive -LiteralPath $kernelArchive -DestinationPath "$desktop/common"
+}
+Set-Content -LiteralPath "$cache/desktop_compiler.stamp" -Value "$engineAbi-windows-arm64" -Encoding ascii
+
 $flutter = Join-Path $root 'bin/flutter.bat'
 $dart = Join-Path $cache 'dart-sdk/bin/dart.exe'
 $env:FLUTTER_SUPPRESS_ANALYTICS = 'true'
