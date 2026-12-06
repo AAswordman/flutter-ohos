@@ -15,12 +15,13 @@ on:
       architecture:
         description: 'Windows engine architecture'
         type: choice
-        options: [x64, arm64]
+        options: [x64, arm64, arm64-dart]
         default: x64
 permissions:
   contents: write
 jobs:
   build:
+    if: inputs.architecture != 'arm64-dart'
     runs-on: windows-2022
     timeout-minutes: 360
     strategy:
@@ -101,6 +102,23 @@ jobs:
           name: windows-x64-test-results
           path: flutter/engine/src/out/host_debug/*-unit-tests.xml
           if-no-files-found: ignore
+  dart-arm64:
+    if: inputs.architecture == 'arm64-dart'
+    runs-on: windows-2022
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: tools/build_windows_ohos_dart.ps1
+          sparse-checkout-cone-mode: false
+      - name: Build the pinned OHOS Dart SDK
+        shell: pwsh
+        run: ./tools/build_windows_ohos_dart.ps1 -WorkDirectory "$env:RUNNER_TEMP/ohos-dart" -OutputDirectory "$env:RUNNER_TEMP/dart-artifacts"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dart-sdk-windows-arm64
+          path: ${{ runner.temp }}/dart-artifacts/*
+          if-no-files-found: error
   publish:
     if: inputs.publish && inputs.architecture == 'x64'
     needs: build
