@@ -48,7 +48,7 @@ Expand-Archive -LiteralPath $desktopHostArchive -DestinationPath $desktop
 foreach ($sdk in 'flutter_patched_sdk','flutter_patched_sdk_product') {
   $kernelArchive = Join-Path $env:RUNNER_TEMP "$sdk.zip"
   curl.exe --fail --location --retry 3 --output $kernelArchive "https://storage.googleapis.com/flutter_infra_release/flutter/$engineAbi/$sdk.zip"
-  Expand-Archive -LiteralPath $kernelArchive -DestinationPath "$desktop/common"
+  Expand-Archive -LiteralPath $kernelArchive -DestinationPath "$desktop/common" -Force
 }
 Set-Content -LiteralPath "$cache/desktop_compiler.stamp" -Value "$engineAbi-windows-arm64" -Encoding ascii
 
