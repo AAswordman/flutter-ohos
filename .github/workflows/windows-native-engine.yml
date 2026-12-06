@@ -15,7 +15,7 @@ on:
       architecture:
         description: 'Windows engine architecture'
         type: choice
-        options: [x64, arm64, arm64-dart]
+        options: [x64, arm64, arm64-dart, arm64-host-tools]
         default: x64
 permissions:
   contents: write
@@ -27,14 +27,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [debug, profile, release]
+        mode: ${{ fromJSON(inputs.architecture == 'arm64-host-tools' && '["debug"]' || '["debug","profile","release"]') }}
     steps:
       - uses: actions/checkout@v7
         with:
           path: flutter
-          ref: ${{ inputs.architecture == 'arm64' && format('refs/tags/{0}', inputs.release_tag) || github.sha }}
+          ref: ${{ startsWith(inputs.architecture, 'arm64') && format('refs/tags/{0}', inputs.release_tag) || github.sha }}
       - uses: actions/checkout@v7
-        if: inputs.architecture == 'arm64'
+        if: startsWith(inputs.architecture, 'arm64')
         with:
           path: recipes
           sparse-checkout: tools/build_windows_native_engine.ps1
@@ -55,7 +55,7 @@ jobs:
           git clone --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git "$env:RUNNER_TEMP/depot_tools"
           "$env:RUNNER_TEMP/depot_tools" | Out-File -FilePath $env:GITHUB_PATH -Append
       - name: Ensure the Visual Studio ARM64 toolchain is installed
-        if: inputs.architecture == 'arm64'
+        if: startsWith(inputs.architecture, 'arm64')
         shell: pwsh
         run: |
           $installer = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer'
@@ -86,15 +86,22 @@ jobs:
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
-          if ('${{ inputs.architecture }}' -eq 'arm64') {
-            ../recipes/tools/build_windows_native_engine.ps1 -SourceRoot . -Architecture arm64 -Mode '${{ matrix.mode }}' -Version $env:RELEASE_TAG
+          if ('${{ inputs.architecture }}' -ne 'x64') {
+            ../recipes/tools/build_windows_native_engine.ps1 -SourceRoot . -Architecture arm64 -Mode '${{ matrix.mode }}' -Version $env:RELEASE_TAG -HostTools:('${{ inputs.architecture }}' -eq 'arm64-host-tools')
           } else {
             ./tools/build_windows_native_engine.ps1 -Mode '${{ matrix.mode }}' -Version $env:RELEASE_TAG -RunTests:('${{ matrix.mode }}' -eq 'debug')
           }
       - uses: actions/upload-artifact@v7
+        if: inputs.architecture != 'arm64-host-tools'
         with:
           name: windows-${{ inputs.architecture }}-${{ matrix.mode }}
           path: flutter/engine/src/out/host_${{ matrix.mode }}${{ inputs.architecture == 'arm64' && '_arm64' || '' }}/windows-${{ inputs.architecture }}-${{ matrix.mode }}.zip
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: inputs.architecture == 'arm64-host-tools'
+        with:
+          name: windows-arm64-host-tools
+          path: flutter/engine/src/out/host_debug_arm64/windows-arm64-host-tools.zip
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always() && matrix.mode == 'debug' && inputs.architecture == 'x64'

@@ -4,6 +4,7 @@ param(
   [string]$Python = 'python',
   [int]$Jobs = 8,
   [switch]$RunTests,
+  [switch]$HostTools,
   [string]$Ninja,
   [ValidateSet('x64','arm64')][string]$Architecture = 'x64',
   [string]$SourceRoot = (Split-Path -Parent $PSScriptRoot)
@@ -32,13 +33,26 @@ try {
   & $Python engine/src/flutter/tools/gn --runtime-mode $Mode --windows-cpu $Architecture --target-dir $outName --no-goma --gn-args "engine_version=`"$engineAbi`""
   if ($LASTEXITCODE) { throw 'Engine GN generation failed.' }
   $out = Join-Path $root "engine/src/out/$outName"
-  $targets = @('flutter/shell/platform/windows:windows', 'gen_snapshot')
-  if ($Architecture -eq 'arm64') {
+  if ($HostTools) {
+    if ($Mode -ne 'debug') { throw 'The desktop host-tools archive requires a debug engine build.' }
+    $targets = @('flutter/build/archives:artifacts', 'flutter/tools/font_subset', 'flutter/tools/const_finder')
+  } else {
+    $targets = @('flutter/shell/platform/windows:windows', 'gen_snapshot')
+  }
+  if ($Architecture -eq 'arm64' -and !$HostTools) {
     $targets += 'flutter/third_party/dart/runtime/bin:gen_snapshot'
   }
   if ($RunTests) { $targets += @('common_cpp_unittests', 'flutter_windows_unittests') }
   & $Ninja -C $out -j $Jobs @targets
   if ($LASTEXITCODE) { throw 'Engine build failed.' }
+  if ($HostTools) {
+    $archive = Join-Path $out "zip_archives/$target/artifacts.zip"
+    $stage = Join-Path $out 'desktop-host-tools'
+    Expand-Archive -LiteralPath $archive -DestinationPath $stage
+    Copy-Item -LiteralPath "$out/font-subset.exe","$out/gen/const_finder.dart.snapshot" -Destination $stage
+    Compress-Archive -Path (Join-Path $stage '*') -DestinationPath "$out/$target-host-tools.zip"
+    return
+  }
   if ($RunTests) {
     & "$out/common_cpp_unittests.exe" "--gtest_output=xml:$out/common-unit-tests.xml"
     if ($LASTEXITCODE) { throw 'Common engine tests failed.' }

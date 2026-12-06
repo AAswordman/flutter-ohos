@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import struct
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -22,7 +23,7 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def verify(root, revision, version, engine_revision):
+def verify(root, revision, version, engine_revision, architecture="x64"):
     """Verify all three archives and executed regressions before writing checksums."""
     required = {
         "flutter_windows.dll", "flutter_windows.dll.lib", "flutter_windows.dll.exp",
@@ -32,7 +33,7 @@ def verify(root, revision, version, engine_revision):
     }
     archives = []
     for mode in ("debug", "profile", "release"):
-        path = root / f"windows-x64-{mode}.zip"
+        path = root / f"windows-{architecture}-{mode}.zip"
         with zipfile.ZipFile(path) as archive:
             names = [item.filename for item in archive.infolist() if not item.is_dir()]
             require(len(names) == len(set(names)), f"Duplicate entries: {path}")
@@ -45,7 +46,7 @@ def verify(root, revision, version, engine_revision):
                 "frameworkRevision": revision,
                 "engineSourceRevision": revision,
                 "engineRevision": engine_revision,
-                "target": "windows-x64",
+                "target": f"windows-{architecture}",
                 "runtimeMode": mode,
             }
             for key, value in expected.items():
@@ -58,15 +59,22 @@ def verify(root, revision, version, engine_revision):
             for name, expected_hash in manifest["files"].items():
                 with archive.open(name) as stream:
                     require(digest(stream) == expected_hash, f"Hash mismatch: {mode}/{name}")
-            with archive.open("flutter_windows.dll") as stream:
-                require(stream.read(2) == b"MZ", f"Invalid Windows DLL: {path}")
+            machine = {"x64": 0x8664, "arm64": 0xAA64}[architecture]
+            for binary in ("flutter_windows.dll", "gen_snapshot.exe"):
+                with archive.open(binary) as stream:
+                    require(stream.read(2) == b"MZ", f"Invalid PE file: {path}/{binary}")
+                    stream.seek(0x3C)
+                    (offset,) = struct.unpack("<I", stream.read(4))
+                    stream.seek(offset)
+                    require(stream.read(6) == struct.pack("<4sH", b"PE\0\0", machine),
+                            f"Wrong PE architecture: {path}/{binary}")
         with path.open("rb") as stream:
             sha256 = digest(stream)
         archives.append({"name": path.name, "sha256": sha256, "size": path.stat().st_size})
         print(f"Verified {path.name}")
 
     reports = []
-    for name in ("common-unit-tests.xml", "windows-unit-tests.xml"):
+    for name in ("common-unit-tests.xml", "windows-unit-tests.xml") if architecture == "x64" else ():
         suite = ET.parse(root / name).getroot()
         require(int(suite.attrib["tests"]) > 0, f"Empty test report: {name}")
         require(int(suite.attrib.get("failures", 0)) == 0
@@ -96,9 +104,10 @@ def verify(root, revision, version, engine_revision):
         "version": version, "sourceRevision": revision, "engineRevision": engine_revision,
         "archives": archives, "testReports": reports,
     }
-    (root / "release-manifest.json").write_text(
+    suffix = "" if architecture == "x64" else f"-windows-{architecture}"
+    (root / f"release-manifest{suffix}.json").write_text(
         json.dumps(release, indent=2) + "\n", encoding="utf-8")
-    (root / "SHA256SUMS").write_text(
+    (root / f"SHA256SUMS{suffix}").write_text(
         "".join(f"{item['sha256']}  {item['name']}\n" for item in archives), encoding="ascii")
 
 
@@ -109,8 +118,9 @@ def main():
     parser.add_argument("--revision", required=True)
     parser.add_argument("--version", required=True)
     parser.add_argument("--engine-revision", required=True)
+    parser.add_argument("--architecture", choices=("x64", "arm64"), default="x64")
     args = parser.parse_args()
-    verify(args.root, args.revision, args.version, args.engine_revision)
+    verify(args.root, args.revision, args.version, args.engine_revision, args.architecture)
 
 
 if __name__ == "__main__":
