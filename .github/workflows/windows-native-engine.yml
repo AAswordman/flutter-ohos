@@ -286,6 +286,13 @@ jobs:
           if (!(Test-Path -LiteralPath "$llvm/libclang.dll")) { throw 'The runner LLVM installation lacks libclang.dll.' }
           "LIBCLANG_PATH=$llvm" | Out-File -FilePath $env:GITHUB_ENV -Append
           python -c "import sys; sys.path.insert(0, 'tools/build_scripts'); from prepare_tls_toolchain import install_nasm; install_nasm()"
+          $nativeConfig = Join-Path $env:RUNNER_TEMP 'windows-arm64.cmake'
+          'set(OPENSSL_NO_ASM ON CACHE BOOL "Disable unsupported BoringSSL assembly with native ARM64 MSVC")' | Set-Content -LiteralPath $nativeConfig -Encoding ascii
+          "CMAKE_TOOLCHAIN_FILE_aarch64_pc_windows_msvc=$nativeConfig" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - name: Build the native inference library with Cargo diagnostics
+        shell: pwsh
+        working-directory: apps/flutter/native/operit-flutter-bridge
+        run: python ../../../../tools/build_scripts/cargo_build.py cargo build --release --locked -p operit-host-local-inference
       - name: Build and package Operit2
         shell: pwsh
         run: python tools/build_scripts/build_flutter_windows.py --enforce-lockfile
