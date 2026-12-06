@@ -269,9 +269,15 @@ jobs:
           & "$sdk/bin/cache/dart-sdk/bin/dart.exe" pub global activate fvm 4.3.0
           "FVM_CACHE_PATH=$fvm", "PUB_CACHE=$pubCache" | Out-File -FilePath $env:GITHUB_ENV -Append
           "$pubCache/bin", "$sdk/bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+      - name: Install Emscripten for bundled plugins
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 4.0.10
       - name: Prepare native build dependencies
         shell: pwsh
         run: |
+          npm install --prefix .ci-tools/typescript --no-audit --no-fund typescript@5.9.3
+          "EMXX=$env:EMSDK/upstream/emscripten/em++.bat" | Out-File -FilePath $env:GITHUB_ENV -Append
           rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
           rustc -vV
           $llvm = Split-Path -Parent (Get-Command clang.exe).Source
