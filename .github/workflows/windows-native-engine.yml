@@ -15,7 +15,7 @@ on:
       architecture:
         description: 'Windows engine architecture'
         type: choice
-        options: [x64, arm64, arm64-dart, arm64-host-tools, arm64-sdk]
+        options: [x64, arm64, arm64-dart, arm64-host-tools, arm64-sdk, operit2-arm64, publish-linux-arm64-sdk]
         default: x64
       engine_run:
         description: 'Engine artifact run ID for the ARM64 SDK'
@@ -26,11 +26,14 @@ on:
       tools_run:
         description: 'Host tools artifact run ID for the ARM64 SDK'
         type: string
+      operit2_revision:
+        description: 'Exact Operit2 commit to package with the published ARM64 SDK'
+        type: string
 permissions:
   contents: write
 jobs:
   build:
-    if: inputs.architecture != 'arm64-dart' && inputs.architecture != 'arm64-sdk'
+    if: contains(fromJSON('["x64","arm64","arm64-host-tools"]'), inputs.architecture)
     runs-on: windows-2022
     timeout-minutes: 360
     strategy:
@@ -201,6 +204,104 @@ jobs:
           if ($sdkAssets.Count -ne 2) { throw 'Expected SDK archive and checksum.' }
           gh release upload 3.41.10-ohos-0.0.2-beta.operit.15 --repo $env:GITHUB_REPOSITORY @($sdkAssets.FullName)
           if ($LASTEXITCODE) { throw 'SDK upload failed.' }
+  operit2-arm64:
+    needs: sdk-arm64
+    if: >-
+      ${{ !cancelled() &&
+      (inputs.architecture == 'operit2-arm64' ||
+      (needs.sdk-arm64.result == 'success' && inputs.publish && inputs.operit2_revision != '')) }}
+    runs-on: windows-11-arm
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    env:
+      SDK_RELEASE: 3.41.10-ohos-0.0.2-beta.operit.15
+      RUSTUP_TOOLCHAIN: 1.95.0-aarch64-pc-windows-msvc
+      RUSTFLAGS: -Awarnings
+      FLUTTER_SUPPRESS_ANALYTICS: 'true'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: AAswordman/Operit2
+          ref: ${{ inputs.operit2_revision }}
+          persist-credentials: false
+      - name: Install the verified Flutter SDK in the FVM cache
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPERIT2_REVISION: ${{ inputs.operit2_revision }}
+        run: |
+          if ((git rev-parse HEAD).Trim() -cne $env:OPERIT2_REVISION) { throw 'Expected an exact Operit2 commit.' }
+          if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'Arm64') { throw 'Expected a Windows ARM64 runner.' }
+          $project = Get-Content apps/flutter/app/.fvmrc -Raw | ConvertFrom-Json
+          if ($project.flutter -ne $env:SDK_RELEASE) { throw 'Operit2 uses a different Flutter SDK.' }
+          $archive = "flutter-$env:SDK_RELEASE-windows-arm64-sdk.zip"
+          gh release download $env:SDK_RELEASE --repo $env:GITHUB_REPOSITORY --pattern "$archive*" --dir $env:RUNNER_TEMP
+          $zip = Join-Path $env:RUNNER_TEMP $archive
+          $expected = (Get-Content -LiteralPath "$zip.sha256" -Raw).Split(' ')[0]
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $expected) { throw 'Flutter SDK checksum mismatch.' }
+          tar.exe -xf $zip -C $env:RUNNER_TEMP
+          $fvm = Join-Path $env:RUNNER_TEMP 'fvm'
+          $versions = New-Item -ItemType Directory -Path "$fvm/versions"
+          $sdk = Join-Path $versions.FullName $env:SDK_RELEASE
+          Move-Item -LiteralPath "$env:RUNNER_TEMP/flutter" -Destination $sdk
+          $pubCache = Join-Path $env:RUNNER_TEMP 'pub-cache'
+          $env:PUB_CACHE = $pubCache
+          & "$sdk/bin/cache/dart-sdk/bin/dart.exe" pub global activate fvm 4.3.0
+          "FVM_CACHE_PATH=$fvm", "PUB_CACHE=$pubCache" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "$pubCache/bin", "$sdk/bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+      - name: Prepare native build dependencies
+        shell: pwsh
+        run: |
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
+          rustc -vV
+          $llvm = Split-Path -Parent (Get-Command clang.exe).Source
+          if (!(Test-Path -LiteralPath "$llvm/libclang.dll")) { throw 'The runner LLVM installation lacks libclang.dll.' }
+          "LIBCLANG_PATH=$llvm" | Out-File -FilePath $env:GITHUB_ENV -Append
+          python -c "import sys; sys.path.insert(0, 'tools/build_scripts'); from prepare_tls_toolchain import install_nasm; install_nasm()"
+      - name: Build and package Operit2
+        shell: pwsh
+        run: python tools/build_scripts/build_flutter_windows.py --enforce-lockfile
+      - name: Verify the Windows Installer platform
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem tools/release/dist/operit2-app-windows-aarch64-*.msi -File)
+          if ($files.Count -ne 1) { throw 'Expected one ARM64 MSI.' }
+          $installer = New-Object -ComObject WindowsInstaller.Installer
+          $summary = $installer.GetType().InvokeMember('SummaryInformation', 'GetProperty', $null, $installer, @($files[0].FullName, 0))
+          $template = $summary.GetType().InvokeMember('Property', 'GetProperty', $null, $summary, @(7))
+          if ($template -notmatch '^Arm64;') { throw "Unexpected MSI platform template: $template" }
+          Get-FileHash -LiteralPath $files[0].FullName -Algorithm SHA256
+      - uses: actions/upload-artifact@v7
+        with:
+          name: operit2-windows-arm64-msi
+          path: tools/release/dist/operit2-app-windows-aarch64-*.msi
+          if-no-files-found: error
+  publish-linux-arm64-sdk:
+    if: inputs.architecture == 'publish-linux-arm64-sdk' && inputs.publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - name: Publish the verified CNB Linux ARM64 archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SDK_RELEASE: 3.41.10-ohos-0.0.2-beta.operit.15
+        run: |
+          archive="flutter-$SDK_RELEASE-linux-arm64-sdk.tar.gz"
+          want=88678082b8a15efa6ccf91ff82939d9998347a6423967618a5d19f69e6838efa
+          digest() {
+            gh release view "$SDK_RELEASE" --repo "$GITHUB_REPOSITORY" --json assets \
+              --jq ".assets[] | select(.state == \"uploaded\" and .name == \"$archive\") | .digest"
+          }
+          if [[ "$(digest)" != "sha256:$want" ]]; then
+            curl --fail --location --retry 3 --output "$archive" \
+              "https://cnb.cool/luojiaping/Operit2/-/commit-assets/download/9cbd649622de817e660e0b1321846910200ad52b/$archive"
+            printf '%s  %s\n' "$want" "$archive" | sha256sum --check
+            gh release upload "$SDK_RELEASE" --repo "$GITHUB_REPOSITORY" "$archive"
+          fi
+          [[ "$(digest)" == "sha256:$want" ]]
   publish:
     if: inputs.publish && inputs.architecture == 'x64'
     needs: build
