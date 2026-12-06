@@ -138,7 +138,26 @@ jobs:
           name: dart-sdk-windows-arm64
           path: ${{ runner.temp }}/dart-artifacts/*
           if-no-files-found: error
+  await-arm64-sdk-inputs:
+    if: inputs.architecture == 'arm64-sdk'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    permissions:
+      actions: read
+    steps:
+      - name: Wait for the engine, Dart and host tools builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ENGINE_RUN: ${{ inputs.engine_run }}
+          DART_RUN: ${{ inputs.dart_run }}
+          TOOLS_RUN: ${{ inputs.tools_run }}
+        run: |
+          for run in "$ENGINE_RUN" "$DART_RUN" "$TOOLS_RUN"; do
+            [[ "$run" =~ ^[0-9]+$ ]]
+            gh run watch "$run" --repo "$GITHUB_REPOSITORY" --compact --exit-status --interval 30
+          done
   sdk-arm64:
+    needs: await-arm64-sdk-inputs
     if: inputs.architecture == 'arm64-sdk'
     runs-on: windows-11-arm
     timeout-minutes: 60
