@@ -15,13 +15,22 @@ on:
       architecture:
         description: 'Windows engine architecture'
         type: choice
-        options: [x64, arm64, arm64-dart, arm64-host-tools]
+        options: [x64, arm64, arm64-dart, arm64-host-tools, arm64-sdk]
         default: x64
+      engine_run:
+        description: 'Engine artifact run ID for the ARM64 SDK'
+        type: string
+      dart_run:
+        description: 'OHOS Dart artifact run ID for the ARM64 SDK'
+        type: string
+      tools_run:
+        description: 'Host tools artifact run ID for the ARM64 SDK'
+        type: string
 permissions:
   contents: write
 jobs:
   build:
-    if: inputs.architecture != 'arm64-dart'
+    if: inputs.architecture != 'arm64-dart' && inputs.architecture != 'arm64-sdk'
     runs-on: windows-2022
     timeout-minutes: 360
     strategy:
@@ -126,6 +135,72 @@ jobs:
           name: dart-sdk-windows-arm64
           path: ${{ runner.temp }}/dart-artifacts/*
           if-no-files-found: error
+  sdk-arm64:
+    if: inputs.architecture == 'arm64-sdk'
+    runs-on: windows-11-arm
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: recipes
+          sparse-checkout: |
+            tools/package_windows_arm64_sdk.ps1
+            tools/verify_windows_engine_archives.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: flutter
+          ref: refs/tags/3.41.10-ohos-0.0.2-beta.operit.15
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          run-id: ${{ inputs.engine_run }}
+          github-token: ${{ github.token }}
+          pattern: windows-arm64-*
+          merge-multiple: true
+          path: staging
+      - uses: actions/download-artifact@v8
+        with:
+          run-id: ${{ inputs.dart_run }}
+          github-token: ${{ github.token }}
+          name: dart-sdk-windows-arm64
+          path: staging
+      - uses: actions/download-artifact@v8
+        with:
+          run-id: ${{ inputs.tools_run }}
+          github-token: ${{ github.token }}
+          name: windows-arm64-host-tools
+          path: staging
+      - name: Validate the native SDK and compile a sample Windows app
+        shell: pwsh
+        env:
+          SDK_RELEASE: 3.41.10-ohos-0.0.2-beta.operit.15
+          ENGINE_RELEASE: ${{ inputs.release_tag }}
+        run: ./recipes/tools/package_windows_arm64_sdk.ps1 -SourceRoot flutter -Artifacts staging -SdkRelease $env:SDK_RELEASE -EngineRelease $env:ENGINE_RELEASE
+      - uses: actions/upload-artifact@v7
+        with:
+          name: flutter-windows-arm64-sdk
+          path: staging/flutter-*-windows-arm64-sdk.*
+          if-no-files-found: error
+      - name: Add validated Windows ARM64 assets to the SDK releases
+        if: inputs.publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ENGINE_RELEASE: ${{ inputs.release_tag }}
+        run: |
+          $engineAssets = @(Get-ChildItem -LiteralPath staging -File | Where-Object Name -Match '^windows-arm64-(debug|profile|release|host-tools)\.zip$|^release-manifest-windows-arm64\.json$|^SHA256SUMS-windows-arm64$')
+          if ($engineAssets.Count -ne 6) { throw 'Expected six verified engine assets.' }
+          gh release upload $env:ENGINE_RELEASE --repo $env:GITHUB_REPOSITORY @($engineAssets.FullName)
+          if ($LASTEXITCODE) { throw 'Engine upload failed.' }
+          $sdkAssets = @(Get-ChildItem -LiteralPath staging -Filter 'flutter-*-windows-arm64-sdk.*' -File)
+          if ($sdkAssets.Count -ne 2) { throw 'Expected SDK archive and checksum.' }
+          gh release upload 3.41.10-ohos-0.0.2-beta.operit.15 --repo $env:GITHUB_REPOSITORY @($sdkAssets.FullName)
+          if ($LASTEXITCODE) { throw 'SDK upload failed.' }
   publish:
     if: inputs.publish && inputs.architecture == 'x64'
     needs: build
