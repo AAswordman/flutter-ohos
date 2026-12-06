@@ -21,7 +21,7 @@ permissions:
   contents: write
 jobs:
   build:
-    runs-on: ${{ inputs.architecture == 'arm64' && 'windows-2025' || 'windows-2022' }}
+    runs-on: windows-2022
     timeout-minutes: 360
     strategy:
       fail-fast: false
@@ -53,6 +53,20 @@ jobs:
         run: |
           git clone --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git "$env:RUNNER_TEMP/depot_tools"
           "$env:RUNNER_TEMP/depot_tools" | Out-File -FilePath $env:GITHUB_PATH -Append
+      - name: Ensure the Visual Studio ARM64 toolchain is installed
+        if: inputs.architecture == 'arm64'
+        shell: pwsh
+        run: |
+          $installer = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer'
+          $vswhere = Join-Path $installer 'vswhere.exe'
+          $vs = & $vswhere -latest -version '[17.0,18.0)' -property installationPath
+          if (!$vs) { throw 'Visual Studio 2022 is required.' }
+          $component = 'Microsoft.VisualStudio.Component.VC.Tools.ARM64'
+          if (!(& $vswhere -latest -version '[17.0,18.0)' -requires $component -property installationPath)) {
+            $result = Start-Process (Join-Path $installer 'setup.exe') -WindowStyle Hidden -ArgumentList "modify --installPath `"$vs`" --add $component --quiet --norestart" -Wait -PassThru
+            if ($result.ExitCode -notin @(0, 3010)) { throw "Visual Studio installer exited with code $($result.ExitCode)." }
+          }
+          "GYP_MSVS_OVERRIDE_PATH=$vs" | Out-File -FilePath $env:GITHUB_ENV -Append
       - name: Synchronize engine dependencies
         working-directory: flutter
         shell: pwsh
