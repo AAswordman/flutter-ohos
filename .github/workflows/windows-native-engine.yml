@@ -271,6 +271,8 @@ jobs:
           "$pubCache/bin", "$sdk/bin" | Out-File -FilePath $env:GITHUB_PATH -Append
       - name: Install Emscripten for bundled plugins
         uses: mymindstorm/setup-emsdk@v14
+        env:
+          EMSDK_ARCH: x86_64
         with:
           version: 4.0.10
       - name: Prepare native build dependencies
