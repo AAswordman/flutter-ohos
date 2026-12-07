@@ -118,6 +118,20 @@ void ConfigureStencil(const ProcTableGLES& gl,
   }
 }
 
+// Applies the device-space clip to clears, draws, and multisample resolves.
+static void ConfigureScissor(const ProcTableGLES& gl,
+                             ISize target_size,
+                             std::optional<IRect32> scissor) {
+  if (scissor.has_value()) {
+    gl.Enable(GL_SCISSOR_TEST);
+    gl.Scissor(scissor->GetX(),
+               target_size.height - scissor->GetY() - scissor->GetHeight(),
+               scissor->GetWidth(), scissor->GetHeight());
+  } else {
+    gl.Disable(GL_SCISSOR_TEST);
+  }
+}
+
 //------------------------------------------------------------------------------
 /// @brief      Encapsulates data that will be needed in the reactor for the
 ///             encoding of commands for this render pass.
@@ -125,9 +139,8 @@ void ConfigureStencil(const ProcTableGLES& gl,
 struct RenderPassData {
   Viewport viewport;
 
-  // When set, the initial clear is limited to this region so that the contents
-  // of the surface outside of it are preserved for partial repaint.
-  std::optional<IRect> render_area;
+  // Every framebuffer write must preserve pixels outside the render area.
+  std::optional<IRect32> render_area;
 
   Color clear_color;
   uint32_t clear_stencil = 0u;
@@ -306,25 +319,8 @@ void RenderPassGLES::ResetGLState(const ProcTableGLES& gl) {
   // is bottom left origin, so we convert the coordinates here.
   ISize target_size = pass_data.color_attachment->GetSize();
 
-  // Limit the clear to the render area (if any) so that the undamaged regions
-  // of the surface are preserved for partial repaint. The scissor test is
-  // disabled again afterwards; individual commands set up their own scissor.
-  if (pass_data.render_area.has_value()) {
-    const auto& render_area = pass_data.render_area.value();
-    gl.Enable(GL_SCISSOR_TEST);
-    gl.Scissor(
-        render_area.GetX(),                                                 // x
-        target_size.height - render_area.GetY() - render_area.GetHeight(),  // y
-        render_area.GetWidth(),  // width
-        render_area.GetHeight()  // height
-    );
-  }
-
+  ConfigureScissor(gl, target_size, pass_data.render_area);
   gl.Clear(clear_bits);
-
-  if (pass_data.render_area.has_value()) {
-    gl.Disable(GL_SCISSOR_TEST);
-  }
 
   //--------------------------------------------------------------------------
   /// Setup the viewport.
@@ -416,16 +412,13 @@ void RenderPassGLES::ResetGLState(const ProcTableGLES& gl) {
     //--------------------------------------------------------------------------
     /// Setup the scissor rect.
     ///
-    if (command.scissor.has_value()) {
-      const auto& scissor = command.scissor.value();
-      gl.Enable(GL_SCISSOR_TEST);
-      gl.Scissor(
-          scissor.GetX(),                                             // x
-          target_size.height - scissor.GetY() - scissor.GetHeight(),  // y
-          scissor.GetWidth(),                                         // width
-          scissor.GetHeight()                                         // height
-      );
+    auto command_scissor = command.scissor;
+    if (pass_data.render_area.has_value()) {
+      const auto& area = pass_data.render_area.value();
+      command_scissor =
+          command_scissor.value_or(area).IntersectionOrEmpty(area);
     }
+    ConfigureScissor(gl, target_size, command_scissor);
 
     //--------------------------------------------------------------------------
     /// Setup culling.
@@ -574,6 +567,7 @@ void RenderPassGLES::ResetGLState(const ProcTableGLES& gl) {
 
     RenderPassGLES::ResetGLState(gl);
     auto size = pass_data.color_attachment->GetSize();
+    ConfigureScissor(gl, size, pass_data.render_area);
 
     gl.BlitFramebuffer(/*srcX0=*/0,
                        /*srcY0=*/0,
@@ -653,7 +647,15 @@ bool RenderPassGLES::OnEncodeCommands(const Context& context) const {
   auto pass_data = std::make_shared<RenderPassData>();
   pass_data->label = label_;
   pass_data->viewport.rect = Rect::MakeSize(GetRenderTargetSize());
-  pass_data->render_area = render_target.GetRenderArea();
+  if (const auto area = render_target.GetRenderArea()) {
+    const auto clipped =
+        area->IntersectionOrEmpty(IRect::MakeSize(GetRenderTargetSize()));
+    pass_data->render_area =
+        IRect32::MakeLTRB(static_cast<int32_t>(clipped.GetLeft()),
+                          static_cast<int32_t>(clipped.GetTop()),
+                          static_cast<int32_t>(clipped.GetRight()),
+                          static_cast<int32_t>(clipped.GetBottom()));
+  }
 
   //----------------------------------------------------------------------------
   /// Setup color data.

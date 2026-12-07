@@ -6,7 +6,6 @@
 
 #include <memory>
 #include <optional>
-#include <string>
 
 #include "flow/surface_frame.h"
 #include "flutter/fml/make_copyable.h"
@@ -60,28 +59,23 @@ std::unique_ptr<SurfaceFrame> GPUSurfaceGLImpeller::AcquireFrame(
     return nullptr;
   }
 
-  // Shared between the encode, submit, and swap callbacks so that the damage
-  // computed for the frame reaches the delegate at present time.
-  struct FrameDamageState {
-    std::optional<DlIRect> frame_damage;
-    std::optional<DlIRect> buffer_damage;
-  };
-  auto frame_damage_state = std::make_shared<FrameDamageState>();
+  // Keep frame submission damage alive until the swap callback consumes it.
+  auto submit_info = std::make_shared<SurfaceFrame::SubmitInfo>();
 
   auto swap_callback = [weak = weak_factory_.GetWeakPtr(), delegate = delegate_,
-                        frame_damage_state]() -> bool {
+                        submit_info]() -> bool {
     if (weak) {
       GLPresentInfo present_info = {
           .fbo_id = 0u,
-          .frame_damage = frame_damage_state->frame_damage,
+          .frame_damage = submit_info->frame_damage,
           // TODO (https://github.com/flutter/flutter/issues/105597): wire-up
           // presentation time to impeller backend.
           .presentation_time = std::nullopt,
-          .buffer_damage = frame_damage_state->buffer_damage,
+          .buffer_damage = submit_info->buffer_damage,
       };
-      delegate->GLContextPresent(present_info);
+      return delegate->GLContextPresent(present_info);
     }
-    return true;
+    return false;
   };
 
   auto context_switch = delegate_->GLContextMakeCurrent();
@@ -116,8 +110,8 @@ std::unique_ptr<SurfaceFrame> GPUSurfaceGLImpeller::AcquireFrame(
   SurfaceFrame::EncodeCallback encode_callback =
       [aiks_context = aiks_context_,  //
        render_target,                 //
-       frame_damage_state,            //
-       this](SurfaceFrame& surface_frame, DlCanvas* canvas) mutable -> bool {
+       delegate = delegate_](SurfaceFrame& surface_frame,
+                             DlCanvas* canvas) mutable -> bool {
     if (!aiks_context) {
       return false;
     }
@@ -138,24 +132,10 @@ std::unique_ptr<SurfaceFrame> GPUSurfaceGLImpeller::AcquireFrame(
       render_target.SetRenderArea(impeller::IRect::MakeXYWH(
           buffer_damage->GetX(), buffer_damage->GetY(),
           buffer_damage->GetWidth(), buffer_damage->GetHeight()));
-      ++frames_since_partial_repaint_log_;
-      if (frames_since_partial_repaint_log_ <= 5 ||
-          frames_since_partial_repaint_log_ % 300 == 0) {
-        const auto& frame_damage = surface_frame.submit_info().frame_damage;
-        const std::string frame_damage_text =
-            frame_damage.has_value()
-                ? std::to_string(frame_damage->GetWidth()) + "x" +
-                      std::to_string(frame_damage->GetHeight())
-                : std::string("none");
-        FML_LOG(INFO) << "PartialRepaint(GL) #"
-                      << frames_since_partial_repaint_log_
-                      << ": frame_damage=" << frame_damage_text
-                      << " buffer_damage="
-                      << std::to_string(buffer_damage->GetWidth()) + "x" +
-                             std::to_string(buffer_damage->GetHeight());
-      }
     }
 
+    // EGL partial-update damage must be declared before rendering begins.
+    delegate->GLContextSetDamageRegion(buffer_damage);
     auto cull_rect =
         impeller::Rect::MakeSize(render_target.GetRenderTargetSize());
     return impeller::RenderToTarget(aiks_context->GetContentContext(),  //
@@ -170,17 +150,9 @@ std::unique_ptr<SurfaceFrame> GPUSurfaceGLImpeller::AcquireFrame(
       nullptr,                                // surface
       delegate_->GLContextFramebufferInfo(),  // framebuffer info
       encode_callback,                        // encode callback
-      fml::MakeCopyable([surface = std::move(surface), delegate = delegate_,
-                         frame_damage_state](
-                            const SurfaceFrame& surface_frame) {
-        frame_damage_state->frame_damage =
-            surface_frame.submit_info().frame_damage;
-        frame_damage_state->buffer_damage =
-            surface_frame.submit_info().buffer_damage;
-        // Set the damage region right before the swap, mirroring the order
-        // used by the Skia GL surface. Some drivers reject calls made earlier
-        // in the frame.
-        delegate->GLContextSetDamageRegion(frame_damage_state->buffer_damage);
+      fml::MakeCopyable([surface = std::move(surface),
+                         submit_info](const SurfaceFrame& surface_frame) {
+        *submit_info = surface_frame.submit_info();
         return surface->Present();
       }),                         // submit callback
       size,                       // frame size

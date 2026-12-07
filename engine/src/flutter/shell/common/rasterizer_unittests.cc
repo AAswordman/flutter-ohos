@@ -10,7 +10,11 @@
 #include <memory>
 #include <optional>
 
+#include "flutter/display_list/dl_builder.h"
+#include "flutter/display_list/dl_paint.h"
 #include "flutter/flow/frame_timings.h"
+#include "flutter/flow/layers/container_layer.h"
+#include "flutter/flow/layers/display_list_layer.h"
 #include "flutter/fml/synchronization/count_down_latch.h"
 #include "flutter/fml/time/time_point.h"
 #include "flutter/shell/common/thread_host.h"
@@ -84,6 +88,7 @@ class MockSurface : public Surface {
               (override));
   MOCK_METHOD(bool, ClearRenderContext, (), (override));
   MOCK_METHOD(bool, AllowsDrawingWhenGpuDisabled, (), (const, override));
+  MOCK_METHOD(SurfaceDamageData, GetSurfaceDamageData, (), (const, override));
 };
 
 class MockExternalViewEmbedder : public ExternalViewEmbedder {
@@ -190,6 +195,87 @@ TEST(RasterizerTest, drawEmptyPipeline) {
   });
   latch.Wait();
 }
+
+#if !SLIMPELLER
+// Preserves the displayed tree and repairs buffer contents after either
+// failure.
+TEST(RasterizerTest,
+     FailedFrameRequiresFullRepaintBeforeSkippingUnchangedTree) {
+  const DlISize size(64, 64);
+  fml::MessageLoop::EnsureInitializedForCurrentThread();
+  const auto runner = fml::MessageLoop::GetCurrent().GetTaskRunner();
+  TaskRunners task_runners("test", runner, runner, runner, runner);
+  const std::vector expected_statuses{
+      DrawSurfaceStatus::kSuccess, DrawSurfaceStatus::kFailed,
+      DrawSurfaceStatus::kSuccess, DrawSurfaceStatus::kDamageEmptySkip};
+  for (bool fail_encode : {false, true}) {
+    NiceMock<MockDelegate> delegate;
+    Settings settings;
+    ON_CALL(delegate, GetSettings()).WillByDefault(ReturnRef(settings));
+    ON_CALL(delegate, GetTaskRunners()).WillByDefault(ReturnRef(task_runners));
+    auto rasterizer = std::make_unique<Rasterizer>(delegate);
+    auto surface = std::make_unique<NiceMock<MockSurface>>();
+    ON_CALL(*surface, AllowsDrawingWhenGpuDisabled())
+        .WillByDefault(Return(true));
+    ON_CALL(*surface, MakeRenderContextCurrent()).WillByDefault([] {
+      return std::make_unique<GLContextDefaultResult>(true);
+    });
+    ON_CALL(*surface, GetSurfaceDamageData())
+        .WillByDefault(Return(Surface::SurfaceDamageData{
+            .supports_partial_repaint = true,
+            .all_damage_rects_empty = true,
+        }));
+    int attempt = 0;
+    int acquired = 0;
+    EXPECT_CALL(*surface, AcquireFrame(size)).Times(3).WillRepeatedly([&] {
+      acquired++;
+      SurfaceFrame::FramebufferInfo info;
+      info.supports_readback = true;
+      info.supports_partial_repaint = true;
+      info.existing_damage = DlIRect();
+      return std::make_unique<SurfaceFrame>(
+          SkSurfaces::Raster(SkImageInfo::MakeN32Premul(64, 64)), info,
+          [&](const SurfaceFrame& frame, DlCanvas*) {
+            if (attempt == 2) {
+              EXPECT_EQ(frame.submit_info().buffer_damage,
+                        DlIRect::MakeSize(size));
+            }
+            return attempt != 1 || !fail_encode;
+          },
+          [&](const SurfaceFrame&) { return attempt != 1 || fail_encode; },
+          size);
+    });
+    rasterizer->Setup(std::move(surface));
+    LayerTree* displayed = nullptr;
+    for (attempt = 0; attempt < 4; attempt++) {
+      DisplayListBuilder builder;
+      builder.DrawRect(
+          DlRect::MakeXYWH(8, 8, 16, 16),
+          DlPaint(attempt == 0 ? DlColor::kRed() : DlColor::kBlue()));
+      auto root = std::make_shared<ContainerLayer>();
+      root->Add(std::make_shared<DisplayListLayer>(DlPoint(), builder.Build(),
+                                                   false, false));
+      auto tree = std::make_unique<LayerTree>(root, size);
+      auto* current = tree.get();
+      auto pipeline = std::make_shared<FramePipeline>(1);
+      EXPECT_TRUE(pipeline->Produce()
+                      .Complete(std::make_unique<FrameItem>(
+                          SingleLayerTreeList(kImplicitViewId, std::move(tree),
+                                              kDevicePixelRatio),
+                          CreateFinishedBuildRecorder()))
+                      .success);
+      rasterizer->Draw(pipeline);
+      EXPECT_EQ(rasterizer->GetLastDrawStatus(kImplicitViewId),
+                expected_statuses[attempt]);
+      if (attempt == 0 || attempt == 2) {
+        displayed = current;
+      }
+      EXPECT_EQ(rasterizer->GetLastLayerTree(kImplicitViewId), displayed);
+    }
+    EXPECT_EQ(acquired, 3);
+  }
+}
+#endif  // !SLIMPELLER
 
 TEST(RasterizerTest,
      drawWithExternalViewEmbedderExternalViewEmbedderSubmitFrameCalled) {

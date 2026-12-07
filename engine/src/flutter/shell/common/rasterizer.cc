@@ -865,9 +865,12 @@ DrawSurfaceStatus Rasterizer::DrawToSurfaceUnsafe(
       // involved - ExternalViewEmbedder unconditionally clears the entire
       // surface and also partial repaint with platform view present is
       // something that still need to be figured out.
+      const auto last_status = GetLastDrawStatus(view_id);
       bool force_full_repaint =
-          external_view_embedder_ &&
-          (!raster_thread_merger_ || raster_thread_merger_->IsMerged());
+          (external_view_embedder_ &&
+           (!raster_thread_merger_ || raster_thread_merger_->IsMerged())) ||
+          (last_status != DrawSurfaceStatus::kSuccess &&
+           last_status != DrawSurfaceStatus::kDamageEmptySkip);
 
       damage = std::make_unique<FrameDamage>();
       auto existing_damage = frame->framebuffer_info().existing_damage;
@@ -911,6 +914,7 @@ DrawSurfaceStatus Rasterizer::DrawToSurfaceUnsafe(
 
     frame->set_submit_info(submit_info);
 
+    bool submitted = true;
     if (external_view_embedder_ &&
         (!raster_thread_merger_ || raster_thread_merger_->IsMerged())) {
       FML_DCHECK(!frame->IsSubmitted());
@@ -918,7 +922,7 @@ DrawSurfaceStatus Rasterizer::DrawToSurfaceUnsafe(
           view_id, surface_->GetContext(), surface_->GetAiksContext(),
           std::move(frame));
     } else {
-      frame->Submit();
+      submitted = frame->Submit();
     }
 
 #if !SLIMPELLER
@@ -929,6 +933,9 @@ DrawSurfaceStatus Rasterizer::DrawToSurfaceUnsafe(
     }
 #endif  //  !SLIMPELLER
 
+    if (!submitted) {
+      return DrawSurfaceStatus::kFailed;
+    }
     if (frame_status == RasterStatus::kResubmit) {
       return DrawSurfaceStatus::kRetry;
     } else {
@@ -945,6 +952,11 @@ DrawSurfaceStatus Rasterizer::DrawToSurfaceUnsafe(
 // the dirty region area of ​​the layer_tree is calculated in advance.
 // If the dirty region is empty after calculation, return true.
 bool Rasterizer::ShouldSkipNoDamageLayerTree(flutter::LayerTree& layer_tree, int64_t view_id) {
+  const auto last_status = GetLastDrawStatus(view_id);
+  if (last_status != DrawSurfaceStatus::kSuccess &&
+      last_status != DrawSurfaceStatus::kDamageEmptySkip) {
+    return false;
+  }
   if (external_view_embedder_ &&
           (!raster_thread_merger_ || raster_thread_merger_->IsMerged())) {
     // When external_view_embedder_ SubmitFlutterView is involved, the dirty region calculation is not performed.
