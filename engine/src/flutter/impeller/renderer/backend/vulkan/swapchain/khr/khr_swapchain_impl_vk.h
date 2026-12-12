@@ -74,6 +74,9 @@ class KHRSwapchainImplVK final
 
   void SetRenderArea(std::optional<IRect> area) { render_area_ = area; };
 
+  static vk::RectLayerKHR ToPresentRect(const IRect& area,
+                                        int64_t image_height);
+
  private:
   std::weak_ptr<Context> context_;
   vk::UniqueSurfaceKHR surface_;

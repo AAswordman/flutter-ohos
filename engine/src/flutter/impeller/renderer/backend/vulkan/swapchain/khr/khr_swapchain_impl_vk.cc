@@ -528,6 +528,20 @@ void KHRSwapchainImplVK::AddFinalCommandBuffer(
   sync->has_onscreen = true;
 }
 
+vk::RectLayerKHR KHRSwapchainImplVK::ToPresentRect(const IRect& area,
+                                                   int64_t image_height) {
+#if FML_OS_ANDROID
+  const auto offset_y = image_height - area.GetBottom();
+#else
+  const auto offset_y = area.GetTop();
+#endif
+  return {
+      {static_cast<int32_t>(area.GetLeft()), static_cast<int32_t>(offset_y)},
+      {static_cast<uint32_t>(area.GetWidth()),
+       static_cast<uint32_t>(area.GetHeight())},
+      0u};
+}
+
 bool KHRSwapchainImplVK::Present(
     const std::shared_ptr<KHRSwapchainImageVK>& image,
     uint32_t index) {
@@ -607,10 +621,8 @@ bool KHRSwapchainImplVK::Present(
   vk::PresentRegionsKHR present_regions;
 
   if (support_present_damage_ && render_area_.has_value()) {
-    damage_rect.setOffset(
-        {(int)render_area_->GetX(), (int)render_area_->GetY()});
-    damage_rect.setExtent({(uint32_t)render_area_->GetWidth(),
-                           (uint32_t)render_area_->GetHeight()});
+    damage_rect =
+        ToPresentRect(*render_area_, image->GetTextureDescriptor().size.height);
 
     present_region.setRectangles(damage_rect);
     present_regions.setRegions(present_region);

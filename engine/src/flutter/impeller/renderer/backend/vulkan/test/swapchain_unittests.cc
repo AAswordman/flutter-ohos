@@ -5,6 +5,7 @@
 #include "flutter/testing/testing.h"  // IWYU pragma: keep
 #include "gtest/gtest.h"
 #include "impeller/core/formats.h"
+#include "impeller/renderer/backend/vulkan/swapchain/khr/khr_swapchain_impl_vk.h"
 #include "impeller/renderer/backend/vulkan/swapchain/khr/khr_swapchain_vk.h"
 #include "impeller/renderer/backend/vulkan/test/mock_vulkan.h"
 #include "impeller/renderer/backend/vulkan/texture_vk.h"
@@ -23,6 +24,26 @@ vk::UniqueSurfaceKHR CreateSurface(const ContextVK& context) {
 #else
   return {};
 #endif  // FML_OS_DARWIN
+}
+
+TEST(SwapchainTest, PresentDamageCoversRenderedRows) {
+  constexpr int64_t image_height = 2400;
+  for (const auto& area :
+       {IRect::MakeLTRB(32, 0, 960, 96), IRect::MakeLTRB(32, 896, 960, 1568),
+        IRect::MakeLTRB(32, 2272, 960, image_height),
+        IRect::MakeWH(1080, image_height)}) {
+    const auto rect = KHRSwapchainImplVK::ToPresentRect(area, image_height);
+#if FML_OS_ANDROID
+    const auto top = image_height - rect.offset.y - rect.extent.height;
+#else
+    const auto top = rect.offset.y;
+#endif
+    EXPECT_EQ(top, area.GetTop());
+    EXPECT_EQ(rect.offset.x, area.GetLeft());
+    EXPECT_EQ(rect.extent.width, area.GetWidth());
+    EXPECT_EQ(rect.extent.height, area.GetHeight());
+    EXPECT_EQ(rect.layer, 0u);
+  }
 }
 
 TEST(SwapchainTest, CanCreateSwapchain) {
