@@ -6,8 +6,6 @@
 
 #include <utility>
 
-#include "flutter/impeller/renderer/backend/vulkan/context_vk.h"
-#include "flutter/shell/platform/android/android_rendering_selector.h"
 #include "flutter/shell/platform/android/external_view_embedder/external_view_embedder.h"
 #include "flutter/shell/platform/android/external_view_embedder/external_view_embedder_2.h"
 
@@ -30,12 +28,9 @@ void AndroidExternalViewEmbedderWrapper::EnsureInitialized() {
   if (non_hcpp_view_embedder_ || hcpp_view_embedder_) {
     return;
   }
-  if (meets_hcpp_criteria_ &&
-      android_context_.RenderingApi() == AndroidRenderingAPI::kImpellerVulkan &&
-      impeller::ContextVK::Cast(*android_context_.GetImpellerContext())
-          .GetShouldEnableSurfaceControlSwapchain()) {
+  if (meets_hcpp_criteria_ && android_context_.IsSurfaceControlEnabled()) {
     hcpp_view_embedder_ = std::make_unique<AndroidExternalViewEmbedder2>(
-        android_context_, jni_facade_, surface_factory_, task_runners_);
+        jni_facade_, surface_factory_, task_runners_);
   } else {
     non_hcpp_view_embedder_ = std::make_unique<AndroidExternalViewEmbedder>(
         android_context_, jni_facade_, surface_factory_, task_runners_);

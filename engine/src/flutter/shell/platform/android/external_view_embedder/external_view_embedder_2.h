@@ -5,12 +5,10 @@
 #ifndef FLUTTER_SHELL_PLATFORM_ANDROID_EXTERNAL_VIEW_EMBEDDER_EXTERNAL_VIEW_EMBEDDER_2_H_
 #define FLUTTER_SHELL_PLATFORM_ANDROID_EXTERNAL_VIEW_EMBEDDER_EXTERNAL_VIEW_EMBEDDER_2_H_
 
-#include <atomic>
 #include <unordered_map>
 
 #include "flutter/common/task_runners.h"
 #include "flutter/flow/embedded_views.h"
-#include "flutter/shell/platform/android/context/android_context.h"
 #include "flutter/shell/platform/android/external_view_embedder/surface_pool.h"
 #include "flutter/shell/platform/android/jni/platform_view_android_jni.h"
 #include "flutter/shell/platform/android/surface/android_surface.h"
@@ -34,7 +32,6 @@ namespace flutter {
 class AndroidExternalViewEmbedder2 final : public ExternalViewEmbedder {
  public:
   AndroidExternalViewEmbedder2(
-      const AndroidContext& android_context,
       std::shared_ptr<PlatformViewAndroidJNI> jni_facade,
       std::shared_ptr<AndroidSurfaceFactory> surface_factory,
       const TaskRunners& task_runners);
@@ -82,6 +79,8 @@ class AndroidExternalViewEmbedder2 final : public ExternalViewEmbedder {
   // |ExternalViewEmbedder|
   bool SupportsDynamicThreadMerging() override;
 
+  bool SupportsPartialRepaint() const override { return true; }
+
   // |ExternalViewEmbedder|
   void Teardown() override;
 
@@ -92,30 +91,17 @@ class AndroidExternalViewEmbedder2 final : public ExternalViewEmbedder {
       const std::unordered_map<int64_t, EmbeddedViewParams>& view_params);
 
  private:
-  // The number of frames the rasterizer task runner will continue
-  // to run on the platform thread after no platform view is rendered.
-  //
-  // Note: this is an arbitrary number that attempts to account for cases
-  // where the platform view might be momentarily off the screen.
-  static const int kDefaultMergedLeaseDuration = 10;
-
-  // Provides metadata to the Android surfaces.
-  const AndroidContext& android_context_;
-
   // Allows to call methods in Java.
   const std::shared_ptr<PlatformViewAndroidJNI> jni_facade_;
 
   // Allows to create surfaces.
   const std::shared_ptr<AndroidSurfaceFactory> surface_factory_;
 
-  // Holds surfaces. Allows to recycle surfaces or allocate new ones.
-  const std::unique_ptr<SurfacePool> surface_pool_;
+  std::unique_ptr<OverlayLayer> overlay_;
+  DlIRect overlay_bounds_;
 
   // The task runners.
   const TaskRunners task_runners_;
-
-  // If the overlay layer is currently shown.
-  std::atomic_bool overlay_layer_is_shown_{false};
 
   // The size of the root canvas.
   DlISize frame_size_;
@@ -140,23 +126,13 @@ class AndroidExternalViewEmbedder2 final : public ExternalViewEmbedder {
   // The set of platform views that were visible in the last frame.
   absl::flat_hash_set<int64_t> views_visible_last_frame_;
 
-  // Destroys the surfaces created from the surface factory.
-  // This method schedules a task on the platform thread, and waits for
-  // the task until it completes.
-  void DestroySurfaces();
+  std::unique_ptr<SurfaceFrame> AcquireOverlayFrame(GrDirectContext* context);
 
   // Resets the state.
   void Reset();
 
   // Whether the layer tree in the current frame has platform layers.
   bool FrameHasPlatformLayers();
-
-  // Shows the overlay layer if it has content and the previous frame did not.
-  void ShowOverlayLayerIfNeeded();
-
-  // Hides the overlay layer if it does not have content and the previous
-  // frame did have content.
-  void HideOverlayLayerIfNeeded();
 };
 
 }  // namespace flutter

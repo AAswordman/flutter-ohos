@@ -6,6 +6,7 @@
 #include "flutter/flow/layers/platform_view_layer.h"
 #include "flutter/flow/layers/transform_layer.h"
 
+#include "flutter/flow/testing/diff_context_test.h"
 #include "flutter/flow/testing/layer_test.h"
 #include "flutter/flow/testing/mock_embedder.h"
 #include "flutter/flow/testing/mock_layer.h"
@@ -15,6 +16,31 @@ namespace flutter {
 namespace testing {
 
 using PlatformViewLayerTest = LayerTest;
+
+using PlatformViewLayerDiffTest = DiffContextTest;
+
+TEST_F(PlatformViewLayerDiffTest, RetainedMovedAndRemovedViewDamage) {
+  auto view =
+      std::make_shared<PlatformViewLayer>(DlPoint(10, 20), DlSize(30, 40), 1);
+  auto container = CreateContainerLayer(view);
+  MockLayerTree first;
+  first.root()->Add(container);
+  MockLayerTree retained;
+  retained.root()->Add(container);
+  MockLayerTree moved;
+  moved.root()->Add(
+      std::make_shared<PlatformViewLayer>(DlPoint(15, 30), DlSize(30, 40), 1));
+  MockLayerTree removed;
+
+  EXPECT_EQ(DiffLayerTree(first, MockLayerTree()).frame_damage,
+            DlIRect::MakeLTRB(10, 20, 40, 60));
+  EXPECT_EQ(DiffLayerTree(retained, first).frame_damage,
+            DlIRect::MakeLTRB(10, 20, 40, 60));
+  EXPECT_EQ(DiffLayerTree(moved, retained).frame_damage,
+            DlIRect::MakeLTRB(10, 20, 45, 70));
+  EXPECT_EQ(DiffLayerTree(removed, moved).frame_damage,
+            DlIRect::MakeLTRB(15, 30, 45, 70));
+}
 
 TEST_F(PlatformViewLayerTest, NullViewEmbedderDoesntPrerollCompositeOrPaint) {
   const DlPoint layer_offset = DlPoint();

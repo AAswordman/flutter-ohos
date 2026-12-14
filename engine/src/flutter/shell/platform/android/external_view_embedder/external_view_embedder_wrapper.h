@@ -73,6 +73,10 @@ class AndroidExternalViewEmbedderWrapper final : public ExternalViewEmbedder {
   // |ExternalViewEmbedder|
   bool SupportsDynamicThreadMerging() override;
 
+  bool SupportsPartialRepaint() const override {
+    return hcpp_view_embedder_ != nullptr;
+  }
+
   // |ExternalViewEmbedder|
   void Teardown() override;
 

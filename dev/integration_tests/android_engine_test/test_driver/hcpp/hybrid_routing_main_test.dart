@@ -31,19 +31,15 @@ void main() async {
   });
 
   test('verify that HCPP is supported and enabled', () async {
-    final response = json.decode(await flutterDriver.requestData('')) as Map<String, Object?>;
-
-    expect(response['supported'], true);
+    expect(jsonDecode(await flutterDriver.requestData('supported')), isTrue);
   }, timeout: Timeout.none);
 
-  test(
-    'should get a PlatformException when TLHC pv falls back to HC with HCPP enabled',
-    () async {
-      await flutterDriver.tap(find.byValueKey('LoadPlatformView'));
-      final response = json.decode(await flutterDriver.requestData('')) as Map<String, Object?>;
+  test('hybrid and fallback requests use the view hierarchy', () async {
+    expect(jsonDecode(await flutterDriver.requestData('hybrid')), isTrue);
+    expect(jsonDecode(await flutterDriver.requestData('fallback')), isTrue);
+  });
 
-      expect(response['checkErrorText'], contains('HC++'));
-    },
-    timeout: Timeout.none,
-  );
+  test('texture-only callers still receive a texture', () async {
+    expect(jsonDecode(await flutterDriver.requestData('texture')), isFalse);
+  });
 }

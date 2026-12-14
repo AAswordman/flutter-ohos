@@ -13,6 +13,16 @@ PlatformViewLayer::PlatformViewLayer(const DlPoint& offset,
                                      int64_t view_id)
     : offset_(offset), size_(size), view_id_(view_id) {}
 
+void PlatformViewLayer::Diff(DiffContext* context, const Layer* old_layer) {
+  DiffContext::AutoSubtreeRestore subtree(context);
+  if (!context->IsSubtreeDirty()) {
+    context->MarkSubtreeDirty(context->GetOldLayerPaintRegion(old_layer));
+  }
+  context->MarkSubtreeHasTextureLayer();
+  context->AddLayerBounds(DlRect::MakeOriginSize(offset_, size_));
+  context->SetLayerPaintRegion(this, context->CurrentSubtreeRegion());
+}
+
 void PlatformViewLayer::Preroll(PrerollContext* context) {
   set_paint_bounds(DlRect::MakeOriginSize(offset_, size_));
 

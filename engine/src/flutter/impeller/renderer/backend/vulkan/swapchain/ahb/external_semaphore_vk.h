@@ -5,6 +5,8 @@
 #ifndef FLUTTER_IMPELLER_RENDERER_BACKEND_VULKAN_SWAPCHAIN_AHB_EXTERNAL_SEMAPHORE_VK_H_
 #define FLUTTER_IMPELLER_RENDERER_BACKEND_VULKAN_SWAPCHAIN_AHB_EXTERNAL_SEMAPHORE_VK_H_
 
+#include <optional>
+
 #include "flutter/fml/unique_fd.h"
 #include "impeller/renderer/backend/vulkan/shared_object_vk.h"
 #include "impeller/renderer/backend/vulkan/vk.h"
@@ -62,14 +64,9 @@ class ExternalSemaphoreVK {
   ///             from this call. For APIs that are meant to consume such
   ///             descriptors, pass -1 as the file handle.
   ///
-  ///             Since this call can return an invalid FD even in case of
-  ///             success, make sure to make the `IsValid` check before
-  ///             attempting to export a FD.
+  /// @return     The exported descriptor, or std::nullopt on export failure.
   ///
-  /// @return     A (potentially invalid even in case of success) file
-  ///             descriptor.
-  ///
-  fml::UniqueFD CreateFD() const;
+  std::optional<fml::UniqueFD> CreateFD() const;
 
   const vk::Semaphore& GetHandle() const;
 

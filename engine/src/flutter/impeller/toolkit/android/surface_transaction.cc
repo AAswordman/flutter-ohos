@@ -67,7 +67,8 @@ bool SurfaceTransaction::Apply(OnCompleteCallback callback) {
 bool SurfaceTransaction::SetContents(const SurfaceControl* control,
                                      const HardwareBuffer* buffer,
                                      fml::UniqueFD acquire_fence) {
-  if (control == nullptr || buffer == nullptr) {
+  if (!IsValid() || !control || !control->IsValid() || !buffer ||
+      !buffer->IsValid()) {
     VALIDATION_LOG << "Invalid control or buffer.";
     return false;
   }
@@ -78,6 +79,18 @@ bool SurfaceTransaction::SetContents(const SurfaceControl* control,
       acquire_fence.is_valid() ? acquire_fence.release() : -1  //
   );
   return true;
+}
+
+void SurfaceTransaction::SetDamage(const SurfaceControl& control,
+                                   const ARect& damage) {
+  GetProcTable().ASurfaceTransaction_setDamageRegion(
+      transaction_.get().tx, control.GetHandle(), &damage, 1u);
+}
+
+void SurfaceTransaction::SetBufferTransform(const SurfaceControl& control,
+                                            int32_t transform) {
+  GetProcTable().ASurfaceTransaction_setBufferTransform(
+      transaction_.get().tx, control.GetHandle(), transform);
 }
 
 bool SurfaceTransaction::SetBackgroundColor(const SurfaceControl& control,

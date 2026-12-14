@@ -35,6 +35,7 @@ on an Android device or emulator.
 - [`platform_view/texture_layer_hybrid_composition_platform_view`](#platform_viewtexture_layer_hybrid_composition_platform_view)
 - [`platform_view/virtual_display_platform_view`](#platform_viewvirtual_display_platform_view)
 - [`platform_view_tap_color_change`](#platform_view_tap_color_change)
+- [HCPP and WebView startup](#hcpp-and-webview-startup)
 
 ### `flutter_rendered_blue_rectangle`
 
@@ -129,6 +130,50 @@ $ flutter run lib/platform_view_tap_color_change_main.dart
 # Run the test
 $ flutter drive lib/platform_view_tap_color_change_main_test.dart
 ```
+
+### HCPP and WebView startup
+
+The runner enables HCPP and partial repaint for `lib/hcpp/*_main.dart` on both
+Impeller backends. `hybrid_routing_main.dart` checks hybrid, hybrid fallback and
+texture-only requests. The separate benchmark mounts a local WebView two seconds
+after startup, moves it under a Flutter logo and removes it at eight seconds.
+It repeats every ten seconds and does not load a page from the network.
+
+On a physical Android 14+ device, run from this directory with the engine under
+test. Select `opengles` or `vulkan` only on a device supporting that backend.
+
+```sh
+export ORG_GRADLE_PROJECT_impellerBackend=opengles
+export ORG_GRADLE_PROJECT_enableHcpp=true
+export ORG_GRADLE_PROJECT_enablePartialRepaint=true
+flutter run --release -t lib/hcpp/webview_benchmark.dart
+```
+
+Stop the app and capture a fresh process launch for each measurement:
+
+```sh
+app=com.example.android_engine_test
+trace=/data/misc/perfetto-traces/webview.perfetto-trace
+adb shell am force-stop "$app"
+adb shell perfetto --txt -c - -D -o "$trace" < tool/webview_trace.pbtxt
+adb shell am start -W -n "$app/.MainActivity"
+adb shell simpleperf record --app "$app" -e cpu-clock -f 300 --duration 5 -o /data/local/tmp/webview.data
+adb shell simpleperf report -i /data/local/tmp/webview.data --sort comm
+sleep 13
+adb pull "$trace"
+```
+
+Compare the first main-thread `WebView.create` slice across launches. The
+`WebView.startup` slice belongs on a worker. Check FrameTimeline separately;
+constructor time is not frame rate. For thread CPU, sample fields 14 and 15 of
+`/proc/<pid>/task/<tid>/stat` before and after the same interval. For presentation
+timestamps, use `dumpsys SurfaceFlinger --latency` with the app's layer name
+from `dumpsys SurfaceFlinger --list`.
+
+On a V2055A (Android 14, WebView 116), the median first constructor took
+147.61 ms without provider warm-up and 60.97 ms with it (three process launches
+each, identical Dart AOT and native engine). This isolates the embedding change;
+it does not measure the Vulkan or OpenGLES swapchain.
 
 ## Deflaking
 

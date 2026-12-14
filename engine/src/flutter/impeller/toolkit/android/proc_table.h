@@ -65,7 +65,9 @@ ASurfaceTransaction* ASurfaceTransaction_fromJava(JNIEnv* env,
   INVOKE(ASurfaceTransaction_delete, 29)                           \
   INVOKE(ASurfaceTransaction_reparent, 29)                         \
   INVOKE(ASurfaceTransaction_setBuffer, 29)                        \
+  INVOKE(ASurfaceTransaction_setBufferTransform, 31)               \
   INVOKE(ASurfaceTransaction_setColor, 29)                         \
+  INVOKE(ASurfaceTransaction_setDamageRegion, 29)                  \
   INVOKE(ASurfaceTransaction_setOnComplete, 29)                    \
   INVOKE(ASurfaceTransactionStats_getPreviousReleaseFenceFd, 29)   \
   INVOKE(ASurfaceTransaction_fromJava, 34)                         \

@@ -97,6 +97,9 @@ std::unique_ptr<SurfaceFrame> GPUSurfaceGLImpeller::AcquireFrame(
   GLFrameInfo frame_info = {static_cast<uint32_t>(size.width),
                             static_cast<uint32_t>(size.height)};
   const GLFBOInfo fbo_info = delegate_->GLContextFBO(frame_info);
+  if (!fbo_info.is_valid) {
+    return nullptr;
+  }
   auto surface = impeller::SurfaceGLES::WrapFBO(
       impeller_context_,                         // context
       swap_callback,                             // swap_callback
@@ -105,6 +108,9 @@ std::unique_ptr<SurfaceFrame> GPUSurfaceGLImpeller::AcquireFrame(
       impeller::ISize{size.width, size.height}   // fbo_size
   );
 
+  if (!surface) {
+    return nullptr;
+  }
   impeller::RenderTarget render_target = surface->GetRenderTarget();
 
   SurfaceFrame::EncodeCallback encode_callback =

@@ -14,6 +14,8 @@
 
 namespace flutter {
 
+class AHBSwapchainGL;
+
 class AndroidSurfaceGLImpeller final : public GPUSurfaceGLDelegate,
                                        public AndroidSurface {
  public:
@@ -79,6 +81,8 @@ class AndroidSurfaceGLImpeller final : public GPUSurfaceGLDelegate,
   std::unique_ptr<impeller::egl::Surface> onscreen_surface_;
   std::unique_ptr<impeller::egl::Surface> offscreen_surface_;
   fml::RefPtr<AndroidNativeWindow> native_window_;
+  std::shared_ptr<PlatformViewAndroidJNI> jni_facade_;
+  std::unique_ptr<AHBSwapchainGL> swapchain_;
 
   bool is_valid_ = false;
 

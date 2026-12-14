@@ -8,6 +8,7 @@
 #include "impeller/toolkit/android/hardware_buffer.h"
 #include "impeller/toolkit/android/proc_table.h"
 #include "impeller/toolkit/android/surface_control.h"
+#include "impeller/toolkit/android/surface_control_swapchain.h"
 #include "impeller/toolkit/android/surface_transaction.h"
 
 namespace impeller::android::testing {
@@ -27,6 +28,23 @@ namespace impeller::android::testing {
 TEST(ToolkitAndroidTest, CanCreateProcTable) {
   ProcTable proc_table;
   ASSERT_TRUE(proc_table.IsValid());
+}
+
+TEST(ToolkitAndroidTest, ReusesUnsubmittedSwapchainImage) {
+  SurfaceControlSwapchain swapchain;
+  EXPECT_EQ(swapchain.GetCurrentImageIndex(), -1);
+  EXPECT_EQ(swapchain.GetImageCount(), 0);
+  for (int frame = 0; frame <= SurfaceControlSwapchain::kMaxImageCount;
+       frame++) {
+    ASSERT_EQ(swapchain.Acquire(), 0);
+    EXPECT_FALSE(swapchain.GetReleaseFence().is_valid());
+    EXPECT_EQ(swapchain.GetImageCount(), 1);
+  }
+}
+
+TEST(ToolkitAndroidTest, SwapchainRequiresReleaseFenceSupport) {
+  DISABLE_ANDROID_PROC(ASurfaceTransactionStats_getPreviousReleaseFenceFd);
+  EXPECT_FALSE(SurfaceControlSwapchain::IsAvailableOnPlatform());
 }
 
 TEST(ToolkitAndroidTest, GuardsAgainstZeroSizedDescriptors) {

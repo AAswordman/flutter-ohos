@@ -13,8 +13,7 @@
 namespace impeller {
 
 bool AHBSwapchainVK::IsAvailableOnPlatform() {
-  return android::SurfaceControl::IsAvailableOnPlatform() &&
-         android::HardwareBuffer::IsAvailableOnPlatform();
+  return android::SurfaceControlSwapchain::IsAvailableOnPlatform();
 }
 
 AHBSwapchainVK::AHBSwapchainVK(const std::shared_ptr<Context>& context,
@@ -56,20 +55,19 @@ vk::Format AHBSwapchainVK::GetSurfaceFormat() const {
 
 // |SwapchainVK|
 int AHBSwapchainVK::GetCurrentImageIndex() {
-  // AHB swapchains present through SurfaceControl transactions and do not
-  // expose stable per-buffer identities. The unknown index disables the
-  // partial repaint machinery for this swapchain.
-  return -1;
+  return impl_ ? impl_->GetCurrentImageIndex() : -1;
 }
 
 // |SwapchainVK|
 int AHBSwapchainVK::GetImagesCount() {
-  return 0;
+  return impl_ ? impl_->GetImagesCount() : 0;
 }
 
 // |SwapchainVK|
 void AHBSwapchainVK::SetRenderArea(std::optional<IRect> area) {
-  // Damage regions are not forwarded to the SurfaceControl transaction yet.
+  if (impl_) {
+    impl_->SetRenderArea(area);
+  }
 }
 
 // |SwapchainVK|

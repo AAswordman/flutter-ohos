@@ -41,7 +41,7 @@ bool ExternalSemaphoreVK::IsValid() const {
   return !!semaphore_;
 }
 
-fml::UniqueFD ExternalSemaphoreVK::CreateFD() const {
+std::optional<fml::UniqueFD> ExternalSemaphoreVK::CreateFD() const {
   if (!IsValid()) {
     return {};
   }

@@ -11,6 +11,7 @@ import android.content.ComponentCallbacks2;
 import android.content.Context;
 import android.content.MutableContextWrapper;
 import android.os.Build;
+import android.os.Trace;
 import android.util.SparseArray;
 import android.view.MotionEvent;
 import android.view.MotionEvent.PointerCoords;
@@ -18,12 +19,14 @@ import android.view.MotionEvent.PointerProperties;
 import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
+import android.webkit.WebSettings;
 import android.widget.FrameLayout;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.UiThread;
 import androidx.annotation.VisibleForTesting;
+import io.flutter.FlutterInjector;
 import io.flutter.Log;
 import io.flutter.embedding.android.AndroidTouchProcessor;
 import io.flutter.embedding.android.FlutterView;
@@ -44,6 +47,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Manages platform views.
@@ -53,6 +57,31 @@ import java.util.List;
  */
 public class PlatformViewsController implements PlatformViewsAccessibilityDelegate {
   private static final String TAG = "PlatformViewsController";
+  private static final AtomicBoolean webViewStartupScheduled = new AtomicBoolean();
+
+  /** Starts provider initialization after the first Flutter frame, without creating a View. */
+  @UiThread
+  public void warmUpWebView() {
+    if (context == null
+        || registry.getFactory("plugins.flutter.io/webview") == null
+        || !webViewStartupScheduled.compareAndSet(false, true)) {
+      return;
+    }
+    final Context application = context.getApplicationContext();
+    FlutterInjector.instance()
+        .executorService()
+        .execute(
+            () -> {
+              Trace.beginSection("WebView.startup");
+              try {
+                WebSettings.getDefaultUserAgent(application);
+              } catch (RuntimeException exception) {
+                Log.w(TAG, "Could not initialize WebView provider", exception);
+              } finally {
+                Trace.endSection();
+              }
+            });
+  }
 
   // These view types allow out-of-band drawing commands that don't notify the Android view
   // hierarchy.

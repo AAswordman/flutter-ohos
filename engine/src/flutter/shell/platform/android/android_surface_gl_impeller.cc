@@ -7,6 +7,8 @@
 #include "flutter/fml/logging.h"
 #include "flutter/impeller/toolkit/egl/surface.h"
 #include "flutter/shell/gpu/gpu_surface_gl_impeller.h"
+#include "flutter/shell/platform/android/ahb_swapchain_gl.h"
+#include "flutter/shell/platform/android/jni/platform_view_android_jni.h"
 
 namespace flutter {
 
@@ -48,7 +50,11 @@ AndroidSurfaceGLImpeller::AndroidSurfaceGLImpeller(
   is_valid_ = true;
 }
 
-AndroidSurfaceGLImpeller::~AndroidSurfaceGLImpeller() = default;
+AndroidSurfaceGLImpeller::~AndroidSurfaceGLImpeller() {
+  if (swapchain_) {
+    TeardownOnScreenContext();
+  }
+}
 
 // |AndroidSurface|
 bool AndroidSurfaceGLImpeller::IsValid() const {
@@ -71,12 +77,20 @@ std::unique_ptr<Surface> AndroidSurfaceGLImpeller::CreateGPUSurface(
 
 // |AndroidSurface|
 void AndroidSurfaceGLImpeller::TeardownOnScreenContext() {
+  if (swapchain_) {
+    OnGLContextMakeCurrent();
+    swapchain_.reset();
+    jni_facade_.reset();
+  }
   GLContextClearCurrent();
   onscreen_surface_.reset();
 }
 
 // |AndroidSurface|
 bool AndroidSurfaceGLImpeller::OnScreenSurfaceResize(const DlISize& size) {
+  if (swapchain_) {
+    return true;
+  }
   // The size is unused. It was added only for iOS where the sizes were
   // necessary to re-create auxiliary buffers (stencil, depth, etc.).
   return RecreateOnscreenSurfaceAndMakeOnscreenContextCurrent();
@@ -99,7 +113,24 @@ bool AndroidSurfaceGLImpeller::ResourceContextClearCurrent() {
 bool AndroidSurfaceGLImpeller::SetNativeWindow(
     fml::RefPtr<AndroidNativeWindow> window,
     const std::shared_ptr<PlatformViewAndroidJNI>& jni_facade) {
+  if (swapchain_) {
+    TeardownOnScreenContext();
+  }
   native_window_ = std::move(window);
+  if (android_context_->IsSurfaceControlEnabled()) {
+    if (!native_window_ || !native_window_->IsValid() || !jni_facade) {
+      return false;
+    }
+    auto swapchain = std::make_unique<AHBSwapchainGL>(native_window_->handle());
+    if (swapchain->IsValid()) {
+      onscreen_surface_ = android_context_->CreateOffscreenSurface();
+      if (OnGLContextMakeCurrent()) {
+        jni_facade_ = jni_facade;
+        swapchain_ = std::move(swapchain);
+        return true;
+      }
+    }
+  }
   return RecreateOnscreenSurfaceAndMakeOnscreenContextCurrent();
 }
 
@@ -159,6 +190,11 @@ SurfaceFrame::FramebufferInfo
 AndroidSurfaceGLImpeller::GLContextFramebufferInfo() const {
   auto info = SurfaceFrame::FramebufferInfo{};
   info.supports_readback = true;
+  if (swapchain_) {
+    info.supports_partial_repaint = android_context_->IsPartialRepaintEnabled();
+    info.existing_damage = ToDlRect(swapchain_->GetExistingDamage());
+    return info;
+  }
   if (android_context_->IsPartialRepaintEnabled() && onscreen_surface_ &&
       onscreen_surface_->SupportsPartialRepaint()) {
     info.supports_partial_repaint = true;
@@ -174,7 +210,7 @@ AndroidSurfaceGLImpeller::GLContextFramebufferInfo() const {
 // |GPUSurfaceGLDelegate|
 void AndroidSurfaceGLImpeller::GLContextSetDamageRegion(
     const std::optional<DlIRect>& region) {
-  if (!onscreen_surface_) {
+  if (!onscreen_surface_ || swapchain_) {
     return;
   }
   onscreen_surface_->SetDamageRegion(ToImpellerRect(region));
@@ -183,8 +219,15 @@ void AndroidSurfaceGLImpeller::GLContextSetDamageRegion(
 // |GPUSurfaceGLDelegate|
 bool AndroidSurfaceGLImpeller::GLContextPresent(
     const GLPresentInfo& present_info) {
-  // The FBO ID is superfluous and was introduced for iOS where the default
-  // framebuffer was not FBO0.
+  if (swapchain_) {
+    if (present_info.buffer_damage && present_info.buffer_damage->IsEmpty()) {
+      return true;
+    }
+    impeller::android::SurfaceTransaction transaction(
+        jni_facade_->createTransaction());
+    return swapchain_->Present(transaction,
+                               ToImpellerRect(present_info.frame_damage));
+  }
   if (!onscreen_surface_) {
     return false;
   }
@@ -193,6 +236,10 @@ bool AndroidSurfaceGLImpeller::GLContextPresent(
 
 // |GPUSurfaceGLDelegate|
 GLFBOInfo AndroidSurfaceGLImpeller::GLContextFBO(GLFrameInfo frame_info) const {
+  if (swapchain_) {
+    const auto fbo = swapchain_->Acquire({frame_info.width, frame_info.height});
+    return {.fbo_id = fbo, .is_valid = fbo != 0};
+  }
   // FBO0 is the default window bound framebuffer in EGL environments.
   return GLFBOInfo{
       .fbo_id = 0,

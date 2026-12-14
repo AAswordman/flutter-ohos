@@ -69,7 +69,6 @@ class AndroidSurfaceDynamicImpeller : public AndroidSurface {
   std::unique_ptr<AndroidSurfaceGLImpeller> gl_surface_;
   fml::RefPtr<AndroidNativeWindow> window_;
   std::shared_ptr<PlatformViewAndroidJNI> jni_facade_;
-  bool is_valid_ = false;
 
   FML_DISALLOW_COPY_AND_ASSIGN(AndroidSurfaceDynamicImpeller);
 };

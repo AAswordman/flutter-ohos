@@ -21,6 +21,8 @@ class AndroidContextVKImpeller : public AndroidContext {
   // |AndroidContext|
   bool IsValid() const override;
 
+  bool IsSurfaceControlEnabled() const override;
+
   // |AndroidContext|
   AndroidRenderingAPI RenderingApi() const override;
 

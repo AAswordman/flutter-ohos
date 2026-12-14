@@ -8,7 +8,9 @@ import static io.flutter.Build.API_LEVELS;
 
 import android.content.Context;
 import android.graphics.PixelFormat;
+import android.os.Build;
 import android.util.SparseArray;
+import android.view.AttachedSurfaceControl;
 import android.view.MotionEvent;
 import android.view.MotionEvent.PointerCoords;
 import android.view.MotionEvent.PointerProperties;
@@ -33,11 +35,13 @@ import io.flutter.embedding.engine.mutatorsstack.*;
 import io.flutter.embedding.engine.renderer.FlutterRenderer;
 import io.flutter.embedding.engine.systemchannels.PlatformViewCreationRequest;
 import io.flutter.embedding.engine.systemchannels.PlatformViewTouch;
+import io.flutter.embedding.engine.systemchannels.PlatformViewsChannel;
 import io.flutter.embedding.engine.systemchannels.PlatformViewsChannel2;
 import io.flutter.plugin.editing.TextInputPlugin;
 import io.flutter.view.AccessibilityBridge;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ConcurrentLinkedQueue;
 
 /**
  * Manages platform views.
@@ -61,23 +65,26 @@ public class PlatformViewsController2 implements PlatformViewsAccessibilityDeleg
   @Nullable private TextInputPlugin textInputPlugin;
 
   private PlatformViewsChannel2 platformViewsChannel;
+  @Nullable private PlatformViewsChannel focusChannel;
   private final AccessibilityEventsDelegate accessibilityEventsDelegate;
 
   private final SparseArray<PlatformView> platformViews;
   private final SparseArray<FlutterMutatorView> platformViewParent;
   private final MotionEventTracker motionEventTracker;
 
-  private final ArrayList<SurfaceControl.Transaction> pendingTransactions;
-  private final ArrayList<SurfaceControl.Transaction> activeTransactions;
-  private Surface overlayerSurface = null;
-  private SurfaceControl overlaySurfaceControl = null;
+  private final ArrayList<SurfaceControl.Transaction> pendingTransactions = new ArrayList<>();
+  private final ConcurrentLinkedQueue<SurfaceControl.Transaction> frames =
+      new ConcurrentLinkedQueue<>();
+  @Nullable private volatile FlutterOverlaySurface overlaySurface;
+  @Nullable private SurfaceControl overlaySurfaceControl;
+  private boolean overlayVisible;
+  private boolean overlayAttached;
+  private final int[] overlayLocation = new int[2];
 
   public PlatformViewsController2() {
     accessibilityEventsDelegate = new AccessibilityEventsDelegate();
     platformViews = new SparseArray<>();
     platformViewParent = new SparseArray<>();
-    pendingTransactions = new ArrayList<>();
-    activeTransactions = new ArrayList<>();
     motionEventTracker = MotionEventTracker.getInstance();
   }
 
@@ -116,6 +123,9 @@ public class PlatformViewsController2 implements PlatformViewsAccessibilityDeleg
     }
     embeddedView.setLayoutDirection(request.direction);
     platformViews.put(request.viewId, platformView);
+    if (Build.VERSION.SDK_INT >= API_LEVELS.API_34) {
+      prepareOverlaySurface();
+    }
     maybeInvokeOnFlutterViewAttached(platformView);
     return platformView;
   }
@@ -204,6 +214,10 @@ public class PlatformViewsController2 implements PlatformViewsAccessibilityDeleg
     platformViewsChannel.setPlatformViewsHandler(channelHandler);
   }
 
+  void setFocusChannel(@NonNull PlatformViewsChannel channel) {
+    focusChannel = channel;
+  }
+
   /**
    * Detaches this platform views controller.
    *
@@ -219,6 +233,7 @@ public class PlatformViewsController2 implements PlatformViewsAccessibilityDeleg
     }
     destroyOverlaySurface();
     platformViewsChannel = null;
+    focusChannel = null;
     context = null;
   }
 
@@ -230,6 +245,9 @@ public class PlatformViewsController2 implements PlatformViewsAccessibilityDeleg
    */
   public void attachToView(@NonNull FlutterView newFlutterView) {
     flutterView = newFlutterView;
+    if (platformViews.size() > 0 && Build.VERSION.SDK_INT >= API_LEVELS.API_34) {
+      prepareOverlaySurface();
+    }
     // Add wrapper for platform views that are composed at the view hierarchy level.
     for (int index = 0; index < platformViewParent.size(); index++) {
       final FlutterMutatorView view = platformViewParent.valueAt(index);
@@ -459,7 +477,9 @@ public class PlatformViewsController2 implements PlatformViewsAccessibilityDeleg
 
     parentView.setOnDescendantFocusChangeListener(
         (view, hasFocus) -> {
-          if (hasFocus) {
+          if (hasFocus && focusChannel != null) {
+            focusChannel.invokeViewFocused(viewId);
+          } else if (hasFocus && platformViewsChannel != null) {
             platformViewsChannel.invokeViewFocused(viewId);
           } else if (textInputPlugin != null) {
             textInputPlugin.clearPlatformViewClient(viewId);
@@ -508,14 +528,16 @@ public class PlatformViewsController2 implements PlatformViewsAccessibilityDeleg
       int viewWidth,
       int viewHeight,
       @NonNull FlutterMutatorsStack mutatorsStack) {
-    if (!initializePlatformViewIfNeeded(viewId)) {
+    if (flutterView == null || !initializePlatformViewIfNeeded(viewId)) {
       return;
     }
 
     final FlutterMutatorView parentView = platformViewParent.get(viewId);
     parentView.readyToDisplay(mutatorsStack, x, y, width, height);
     parentView.setVisibility(View.VISIBLE);
-    parentView.bringToFront();
+    if (flutterView.getChildAt(flutterView.getChildCount() - 1) != parentView) {
+      parentView.bringToFront();
+    }
 
     final View view = platformViews.get(viewId).getView();
     if (view != null) {
@@ -529,32 +551,58 @@ public class PlatformViewsController2 implements PlatformViewsAccessibilityDeleg
   }
 
   public void hidePlatformView(int viewId) {
-    if (!initializePlatformViewIfNeeded(viewId)) {
-      return;
-    }
-
     final FlutterMutatorView parentView = platformViewParent.get(viewId);
-    parentView.setVisibility(View.GONE);
+    if (parentView != null) {
+      parentView.setVisibility(View.GONE);
+    }
   }
 
   @RequiresApi(API_LEVELS.API_34)
   public void onEndFrame() {
-    SurfaceControl.Transaction tx = new SurfaceControl.Transaction();
-    for (int i = 0; i < activeTransactions.size(); i++) {
-      tx = tx.merge(activeTransactions.get(i));
+    final SurfaceControl.Transaction transaction = frames.poll();
+    if (transaction == null) {
+      return;
     }
-    activeTransactions.clear();
-    flutterView.invalidate();
-    flutterView.getRootSurfaceControl().applyTransactionOnDraw(tx);
+    final AttachedSurfaceControl root =
+        flutterView == null ? null : flutterView.getRootSurfaceControl();
+    if (root != null) {
+      if (overlaySurfaceControl != null) {
+        if (overlayVisible && !overlayAttached) {
+          final SurfaceControl.Transaction reparent =
+              root.buildReparentTransaction(overlaySurfaceControl);
+          if (reparent != null) {
+            transaction.merge(reparent).setLayer(overlaySurfaceControl, 1000);
+            reparent.close();
+            overlayAttached = true;
+          }
+        }
+        if (overlayVisible) {
+          flutterView.getLocationInWindow(overlayLocation);
+          transaction.setPosition(overlaySurfaceControl, overlayLocation[0], overlayLocation[1]);
+        }
+        transaction.setVisibility(overlaySurfaceControl, overlayVisible);
+      }
+      if (root.applyTransactionOnDraw(transaction)) {
+        flutterView.invalidate();
+        return;
+      }
+    }
+    transaction.apply();
+    transaction.close();
   }
 
   // NOT called from UI thread.
-  public synchronized void swapTransactions() {
-    activeTransactions.clear();
-    for (int i = 0; i < pendingTransactions.size(); i++) {
-      activeTransactions.add(pendingTransactions.get(i));
+  @RequiresApi(API_LEVELS.API_34)
+  public void swapTransactions() {
+    final SurfaceControl.Transaction frame =
+        pendingTransactions.isEmpty() ? new SurfaceControl.Transaction() : pendingTransactions.get(0);
+    for (int index = 1; index < pendingTransactions.size(); index++) {
+      final SurfaceControl.Transaction other = pendingTransactions.get(index);
+      frame.merge(other);
+      other.close();
     }
     pendingTransactions.clear();
+    frames.add(frame);
   }
 
   // NOT called from UI thread.
@@ -565,64 +613,61 @@ public class PlatformViewsController2 implements PlatformViewsAccessibilityDeleg
     return tx;
   }
 
-  // NOT called from UI thread.
   @RequiresApi(API_LEVELS.API_34)
   public void applyTransactions() {
-    SurfaceControl.Transaction tx = new SurfaceControl.Transaction();
-    for (int i = 0; i < pendingTransactions.size(); i++) {
-      tx = tx.merge(pendingTransactions.get(i));
+    final SurfaceControl.Transaction transaction = frames.poll();
+    if (transaction != null) {
+      transaction.apply();
+      transaction.close();
     }
-    tx.apply();
-    pendingTransactions.clear();
   }
 
   @RequiresApi(API_LEVELS.API_34)
-  public FlutterOverlaySurface createOverlaySurface() {
-    if (overlayerSurface == null) {
-      final SurfaceControl.Builder surfaceControlBuilder = new SurfaceControl.Builder();
-      surfaceControlBuilder.setBufferSize(flutterView.getWidth(), flutterView.getHeight());
-      surfaceControlBuilder.setFormat(PixelFormat.RGBA_8888);
-      surfaceControlBuilder.setName("Flutter Overlay Surface");
-      surfaceControlBuilder.setOpaque(false);
-      surfaceControlBuilder.setHidden(false);
-      final SurfaceControl surfaceControl = surfaceControlBuilder.build();
-      final SurfaceControl.Transaction tx =
-          flutterView.getRootSurfaceControl().buildReparentTransaction(surfaceControl);
-      tx.setLayer(surfaceControl, 1000);
-      tx.apply();
-      overlayerSurface = new Surface(surfaceControl);
-      overlaySurfaceControl = surfaceControl;
+  private void prepareOverlaySurface() {
+    if (overlaySurface != null || flutterView == null) {
+      return;
     }
+    overlaySurfaceControl =
+        new SurfaceControl.Builder()
+            .setName("Flutter Overlay Surface")
+            .setBufferSize(Math.max(1, flutterView.getWidth()), Math.max(1, flutterView.getHeight()))
+            .setFormat(PixelFormat.RGBA_8888)
+            .setOpaque(false)
+            .setHidden(true)
+            .build();
+    overlaySurface = new FlutterOverlaySurface(0, new Surface(overlaySurfaceControl));
+  }
 
-    return new FlutterOverlaySurface(0, overlayerSurface);
+  @Nullable
+  public FlutterOverlaySurface createOverlaySurface() {
+    return overlaySurface;
   }
 
   public void destroyOverlaySurface() {
-    if (overlayerSurface != null) {
-      overlayerSurface.release();
-      overlayerSurface = null;
+    if (overlaySurfaceControl != null && Build.VERSION.SDK_INT >= API_LEVELS.API_34) {
+      final FlutterOverlaySurface surface = overlaySurface;
+      overlaySurface = null;
+      if (surface != null) {
+        surface.getSurface().release();
+      }
+      try (SurfaceControl.Transaction transaction = new SurfaceControl.Transaction()) {
+        transaction.reparent(overlaySurfaceControl, null).apply();
+      }
+      overlaySurfaceControl.release();
       overlaySurfaceControl = null;
+      overlayAttached = false;
+      overlayVisible = false;
     }
   }
 
   @RequiresApi(API_LEVELS.API_34)
   public void showOverlaySurface() {
-    if (overlaySurfaceControl == null) {
-      return;
-    }
-    SurfaceControl.Transaction tx = new SurfaceControl.Transaction();
-    tx.setVisibility(overlaySurfaceControl, /*visible=*/ true);
-    tx.apply();
+    overlayVisible = true;
   }
 
   @RequiresApi(API_LEVELS.API_34)
   public void hideOverlaySurface() {
-    if (overlaySurfaceControl == null) {
-      return;
-    }
-    SurfaceControl.Transaction tx = new SurfaceControl.Transaction();
-    tx.setVisibility(overlaySurfaceControl, /*visible=*/ false);
-    tx.apply();
+    overlayVisible = false;
   }
 
   public boolean isHcppEnabled() {

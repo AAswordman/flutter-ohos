@@ -54,6 +54,7 @@ public class FlutterLoader {
       "io.flutter.embedding.android.DisableMergedPlatformUIThread";
   private static final String ENABLE_SURFACE_CONTROL =
       "io.flutter.embedding.android.EnableSurfaceControl";
+  private static final String ENABLE_HCPP = "io.flutter.embedding.android.EnableHcpp";
   private static final String ENABLE_PARTIAL_REPAINT =
       "io.flutter.embedding.android.EnablePartialRepaint";
   private static final String ENABLE_FLUTTER_GPU = "io.flutter.embedding.android.EnableFlutterGPU";
@@ -438,7 +439,8 @@ public class FlutterLoader {
         if (metaData.getBoolean(ENABLE_FLUTTER_GPU, false)) {
           shellArgs.add("--enable-flutter-gpu");
         }
-        if (metaData.getBoolean(ENABLE_SURFACE_CONTROL, false)) {
+        if (metaData.getBoolean(
+            ENABLE_HCPP, metaData.getBoolean(ENABLE_SURFACE_CONTROL, Build.VERSION.SDK_INT >= 34))) {
           shellArgs.add("--enable-surface-control");
         }
         if (metaData.getBoolean(ENABLE_PARTIAL_REPAINT, false)) {

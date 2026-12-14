@@ -32,6 +32,7 @@ class AndroidContextDynamicImpeller : public AndroidContext {
 
   // |AndroidContext|
   bool IsDynamicSelection() const override { return true; }
+  bool IsSurfaceControlEnabled() const override;
 
   // |AndroidContext|
   AndroidRenderingAPI RenderingApi() const override;

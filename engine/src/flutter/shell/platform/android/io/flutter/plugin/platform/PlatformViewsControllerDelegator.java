@@ -146,6 +146,7 @@ public class PlatformViewsControllerDelegator
       @NonNull DartExecutor dartExecutor) {
     platformViewsController.attach(context, textureRegistry, dartExecutor);
     platformViewsController2.attach(context, dartExecutor);
+    platformViewsController2.setFocusChannel(platformViewsController.getPlatformViewsChannel());
     platformViewsController.getPlatformViewsChannel().setPlatformViewsHandler(this);
   }
 

@@ -117,9 +117,9 @@ std::unique_ptr<SurfaceFrame> GPUSurfaceVulkanImpeller::AcquireFrame(
         impeller::Rect::MakeSize(render_target.GetRenderTargetSize());
 
     SurfaceFrame::EncodeCallback encode_callback =
-        [this, image_key, aiks_context = aiks_context_, render_target,
-         cull_rect, ohos_delegate = ohos_delegate_](
-            SurfaceFrame& surface_frame, DlCanvas* canvas) mutable -> bool {
+        [this, aiks_context = aiks_context_, render_target, cull_rect,
+         ohos_delegate = ohos_delegate_](SurfaceFrame& surface_frame,
+                                         DlCanvas* canvas) mutable -> bool {
       if (!aiks_context) {
         return false;
       }
@@ -139,20 +139,7 @@ std::unique_ptr<SurfaceFrame> GPUSurfaceVulkanImpeller::AcquireFrame(
         ohos_delegate->SetPresentInfo(present_info);
       }
 
-      if (!disable_partial_repaint_ && image_key != -1) {
-        for (auto& entry : damage_) {
-          if (entry.first != image_key) {
-            // Accumulate damage for other framebuffers
-            if (surface_frame.submit_info().frame_damage) {
-              entry.second =
-                  entry.second.Union(*surface_frame.submit_info().frame_damage);
-            }
-          }
-        }
-        // Reset accumulated damage for current framebuffer
-        damage_[image_key] = DlIRect();
-      }
-
+      auto& context_vk = impeller::SurfaceContextVK::Cast(*impeller_context_);
 #if !FLUTTER_RELEASE
       if (!disable_partial_repaint_) {
         if (++frames_since_partial_repaint_log_ >= 120) {
@@ -167,15 +154,15 @@ std::unique_ptr<SurfaceFrame> GPUSurfaceVulkanImpeller::AcquireFrame(
                              std::to_string(rect->GetHeight())
                        : std::string("none");
           };
-          FML_LOG(IMPORTANT) << "PartialRepaint: image=" << image_key
-                             << " buffer=" << format_rect(buffer_damage)
-                             << " frame=" << format_rect(frame_damage)
-                             << " damage_map=" << damage_.size();
+          FML_LOG(IMPORTANT)
+              << "PartialRepaint: image=" << context_vk.GetCurrentImageIndex()
+              << " buffer=" << format_rect(buffer_damage)
+              << " frame=" << format_rect(frame_damage)
+              << " damage_map=" << damage_.size();
         }
       }
 #endif  // !FLUTTER_RELEASE
 
-      auto& context_vk = impeller::SurfaceContextVK::Cast(*impeller_context_);
       if (!disable_partial_repaint_ &&
           surface_frame.submit_info().buffer_damage.has_value()) {
         auto buffer_damage = surface_frame.submit_info().buffer_damage;
@@ -242,8 +229,24 @@ std::unique_ptr<SurfaceFrame> GPUSurfaceVulkanImpeller::AcquireFrame(
         nullptr,           // surface
         framebuffer_info,  // framebuffer info
         encode_callback,   // encode callback
-        fml::MakeCopyable([surface = std::move(surface)](const SurfaceFrame&) {
-          return surface->Present();
+        fml::MakeCopyable([this, image_key, surface = std::move(surface)](
+                              const SurfaceFrame& frame) {
+          if (!surface->Present()) {
+            damage_.clear();
+            return false;
+          }
+          if (!disable_partial_repaint_ && image_key != -1) {
+            const auto& damage = frame.submit_info().frame_damage;
+            if (damage) {
+              for (auto& entry : damage_) {
+                entry.second = entry.second.Union(*damage);
+              }
+            } else {
+              damage_.clear();
+            }
+            damage_[image_key] = DlIRect();
+          }
+          return true;
         }),       // submit callback
         size,     // frame size
         nullptr,  // context result
@@ -429,8 +432,6 @@ Surface::SurfaceDamageData GPUSurfaceVulkanImpeller::GetSurfaceDamageData()
   }
   auto& context_vk = impeller::SurfaceContextVK::Cast(*impeller_context_);
   if (context_vk.GetImagesCount() <= 0) {
-    // The swapchain (e.g. the AHB swapchain) does not expose per-image state,
-    // so partial repaint is unavailable.
     return {};
   }
   Surface::SurfaceDamageData surface_damage;

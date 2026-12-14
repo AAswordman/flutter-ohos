@@ -79,6 +79,8 @@ class AndroidContext {
   ///
   virtual std::shared_ptr<impeller::Context> GetImpellerContext() const;
 
+  virtual bool IsSurfaceControlEnabled() const { return false; }
+
   //----------------------------------------------------------------------------
   /// @brief      Perform deferred setup for the impeller Context.
   ///

@@ -7,15 +7,13 @@
 
 #include <memory>
 
-#include "flutter/fml/closure.h"
-#include "impeller/base/thread.h"
 #include "impeller/renderer/backend/vulkan/android/ahb_texture_source_vk.h"
-#include "impeller/renderer/backend/vulkan/swapchain/ahb/ahb_texture_pool_vk.h"
 #include "impeller/renderer/backend/vulkan/swapchain/ahb/external_semaphore_vk.h"
 #include "impeller/renderer/backend/vulkan/swapchain/swapchain_transients_vk.h"
 #include "impeller/renderer/surface.h"
 #include "impeller/toolkit/android/hardware_buffer.h"
 #include "impeller/toolkit/android/surface_control.h"
+#include "impeller/toolkit/android/surface_control_swapchain.h"
 #include "impeller/toolkit/android/surface_transaction.h"
 #include "vulkan/vulkan_handles.hpp"
 
@@ -23,22 +21,10 @@ namespace impeller {
 
 using CreateTransactionCB = std::function<android::SurfaceTransaction()>;
 
-static constexpr const size_t kMaxPendingPresents = 2u;
-
 struct AHBFrameSynchronizerVK {
-  vk::UniqueFence acquire;
   vk::UniqueSemaphore render_ready = {};
   std::shared_ptr<ExternalSemaphoreVK> present_ready;
   std::shared_ptr<CommandBuffer> final_cmd_buffer;
-  bool is_valid = false;
-
-  explicit AHBFrameSynchronizerVK(const vk::Device& device);
-
-  ~AHBFrameSynchronizerVK();
-
-  bool IsValid() const;
-
-  bool WaitForFence(const vk::Device& device);
 };
 
 //------------------------------------------------------------------------------
@@ -112,22 +98,22 @@ class AHBSwapchainImplVK final
 
   void AddFinalCommandBuffer(std::shared_ptr<CommandBuffer> cmd_buffer);
 
- private:
-  using AutoSemaSignaler = std::shared_ptr<fml::ScopedCleanupClosure>;
+  int GetCurrentImageIndex() const { return swapchain_.GetCurrentImageIndex(); }
 
+  int GetImagesCount() const { return swapchain_.GetImageCount(); }
+
+  void SetRenderArea(std::optional<IRect> area) { damage_ = area; }
+
+ private:
   std::weak_ptr<android::SurfaceControl> surface_control_;
   android::HardwareBufferDescriptor desc_;
-  std::shared_ptr<AHBTexturePoolVK> pool_;
+  android::SurfaceControlSwapchain swapchain_;
+  std::array<std::shared_ptr<AHBTextureSourceVK>,
+             android::SurfaceControlSwapchain::kMaxImageCount>
+      textures_;
   std::shared_ptr<SwapchainTransientsVK> transients_;
-
-  // In C++20, this mutex can be replaced by the shared pointer specialization
-  // of std::atomic.
-  Mutex currently_displayed_texture_mutex_;
-  std::shared_ptr<AHBTextureSourceVK> currently_displayed_texture_
-      IPLR_GUARDED_BY(currently_displayed_texture_mutex_);
-
-  std::vector<std::unique_ptr<AHBFrameSynchronizerVK>> frame_data_;
-  size_t frame_index_ = 0;
+  std::shared_ptr<AHBFrameSynchronizerVK> frame_;
+  std::optional<IRect> damage_;
   CreateTransactionCB cb_;
   bool is_valid_ = false;
 
@@ -140,19 +126,10 @@ class AHBSwapchainImplVK final
 
   bool Present(const std::shared_ptr<AHBTextureSourceVK>& texture);
 
-  vk::UniqueSemaphore CreateRenderReadySemaphore(
-      const std::shared_ptr<fml::UniqueFD>& fd) const;
-
-  bool ImportRenderReady(
-      const std::shared_ptr<fml::UniqueFD>& render_ready_fence,
-      const std::shared_ptr<AHBTextureSourceVK>& texture);
+  vk::UniqueSemaphore CreateRenderReadySemaphore(fml::UniqueFD& fd) const;
 
   std::shared_ptr<ExternalSemaphoreVK> SubmitSignalForPresentReady(
-      const std::shared_ptr<AHBTextureSourceVK>& texture) const;
-
-  void OnTextureUpdatedOnSurfaceControl(
-      std::shared_ptr<AHBTextureSourceVK> texture,
-      ASurfaceTransactionStats* stats);
+      const std::shared_ptr<AHBTextureSourceVK>& texture);
 };
 
 }  // namespace impeller

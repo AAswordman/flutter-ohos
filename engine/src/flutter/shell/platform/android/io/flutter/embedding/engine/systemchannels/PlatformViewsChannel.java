@@ -92,20 +92,17 @@ public class PlatformViewsChannel {
                   : null;
 
           try {
-            // TODO(gmackall): Enable hcpp path in a follow up PR to
-            //                 https://github.com/flutter/flutter/pull/170553/.
-            //                 with a new more externally friendly flag name.
-            //            if (handler.isHcppEnabled()) {
-            //              final PlatformViewCreationRequest request =
-            //                  PlatformViewCreationRequest.createHCPPRequest(
-            //                      (int) createArgs.get("id"),
-            //                      (String) createArgs.get("viewType"),
-            //                      (int) createArgs.get("direction"),
-            //                      additionalParams);
-            //              handler.createPlatformViewHcpp(request);
-            //              result.success(null);
-            //              return;
-            //            }
+            final boolean hybridFallback = Boolean.TRUE.equals(createArgs.get("hybridFallback"));
+            if ((usesPlatformViewLayer || hybridFallback) && handler.isHcppEnabled()) {
+              handler.createPlatformViewHcpp(
+                  PlatformViewCreationRequest.createHCPPRequest(
+                      (int) createArgs.get("id"),
+                      (String) createArgs.get("viewType"),
+                      (int) createArgs.get("direction"),
+                      additionalParams));
+              result.success(null);
+              return;
+            }
             if (usesPlatformViewLayer) {
               final PlatformViewCreationRequest request =
                   PlatformViewCreationRequest.createHybridCompositionRequest(
@@ -116,9 +113,6 @@ public class PlatformViewsChannel {
               handler.createForPlatformViewLayer(request);
               result.success(null);
             } else {
-              final boolean hybridFallback =
-                  createArgs.containsKey("hybridFallback")
-                      && (boolean) createArgs.get("hybridFallback");
               final PlatformViewCreationRequest request =
                   PlatformViewCreationRequest.createTLHCWithFallbackRequest(
                       (int) createArgs.get("id"),

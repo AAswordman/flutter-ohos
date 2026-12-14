@@ -85,6 +85,10 @@ class SurfaceTransaction {
                                  const HardwareBuffer* buffer,
                                  fml::UniqueFD acquire_fence = {});
 
+  void SetDamage(const SurfaceControl& control, const ARect& damage);
+
+  void SetBufferTransform(const SurfaceControl& control, int32_t transform);
+
   //----------------------------------------------------------------------------
   /// @brief      Encodes the updated background color of the surface control.
   ///             The update will not be committed till the call to `Apply`

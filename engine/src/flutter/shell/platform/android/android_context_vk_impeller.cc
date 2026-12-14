@@ -10,6 +10,7 @@
 #include "flutter/impeller/entity/vk/framebuffer_blend_shaders_vk.h"
 #include "flutter/impeller/entity/vk/modern_shaders_vk.h"
 #include "flutter/impeller/renderer/backend/vulkan/context_vk.h"
+#include "flutter/impeller/renderer/backend/vulkan/swapchain/ahb/ahb_swapchain_vk.h"
 #include "shell/platform/android/android_rendering_selector.h"
 #include "shell/platform/android/context/android_context.h"
 
@@ -93,6 +94,13 @@ AndroidContextVKImpeller::~AndroidContextVKImpeller() = default;
 
 bool AndroidContextVKImpeller::IsValid() const {
   return is_valid_;
+}
+
+bool AndroidContextVKImpeller::IsSurfaceControlEnabled() const {
+  return is_valid_ &&
+         impeller::ContextVK::Cast(*GetImpellerContext())
+             .GetShouldEnableSurfaceControlSwapchain() &&
+         impeller::AHBSwapchainVK::IsAvailableOnPlatform();
 }
 
 AndroidRenderingAPI AndroidContextVKImpeller::RenderingApi() const {

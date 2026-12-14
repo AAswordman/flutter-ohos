@@ -223,6 +223,9 @@ public class FlutterView extends FrameLayout
         @Override
         public void onFlutterUiDisplayed() {
           isFlutterUiDisplayed = true;
+          if (flutterEngine != null) {
+            flutterEngine.getPlatformViewsController().warmUpWebView();
+          }
 
           for (FlutterUiDisplayListener listener : flutterUiDisplayListeners) {
             listener.onFlutterUiDisplayed();

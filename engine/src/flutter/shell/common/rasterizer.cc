@@ -861,13 +861,10 @@ DrawSurfaceStatus Rasterizer::DrawToSurfaceUnsafe(
     // when leaf layer tracing is enabled we wish to repaint the whole frame
     // for accurate performance metrics.
     if (frame->framebuffer_info().supports_partial_repaint) {
-      // Disable partial repaint if external_view_embedder_ SubmitFlutterView is
-      // involved - ExternalViewEmbedder unconditionally clears the entire
-      // surface and also partial repaint with platform view present is
-      // something that still need to be figured out.
       const auto last_status = GetLastDrawStatus(view_id);
       bool force_full_repaint =
           (external_view_embedder_ &&
+           !external_view_embedder_->SupportsPartialRepaint() &&
            (!raster_thread_merger_ || raster_thread_merger_->IsMerged())) ||
           (last_status != DrawSurfaceStatus::kSuccess &&
            last_status != DrawSurfaceStatus::kDamageEmptySkip);

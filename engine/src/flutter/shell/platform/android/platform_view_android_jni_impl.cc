@@ -2099,11 +2099,12 @@ PlatformViewAndroidJNIImpl::createOverlaySurface2() {
   jint overlay_id =
       env->CallIntMethod(overlay.obj(), g_overlay_surface_id_method);
 
-  jobject overlay_surface =
-      env->CallObjectMethod(overlay.obj(), g_overlay_surface_surface_method);
+  fml::jni::ScopedJavaLocalRef<jobject> overlay_surface(
+      env,
+      env->CallObjectMethod(overlay.obj(), g_overlay_surface_surface_method));
 
   auto overlay_window = fml::MakeRefCounted<AndroidNativeWindow>(
-      ANativeWindow_fromSurface(env, overlay_surface));
+      ANativeWindow_fromSurface(env, overlay_surface.obj()));
 
   return std::make_unique<PlatformViewAndroidJNI::OverlayMetadata>(
       overlay_id, std::move(overlay_window));

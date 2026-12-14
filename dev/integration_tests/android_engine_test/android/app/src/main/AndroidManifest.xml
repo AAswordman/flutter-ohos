@@ -33,8 +33,10 @@ found in the LICENSE file. -->
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data android:name="flutterEmbedding" android:value="2" />
         <meta-data android:name="io.flutter.embedding.android.EnableImpeller" android:value="true" />
-        <meta-data android:name="io.flutter.embedding.android.ImpellerBackend" android:value="vulkan" />
-        <meta-data android:name="io.flutter.embedding.android.EnableSurfaceControl" android:value="false" />
+        <meta-data android:name="io.flutter.embedding.android.ImpellerBackend" android:value="${impellerBackend}" />
+        <meta-data android:name="io.flutter.embedding.android.EnableSurfaceControl" android:value="${enableHcpp}" />
+        <meta-data android:name="io.flutter.embedding.android.EnablePartialRepaint" android:value="${enablePartialRepaint}" />
+        <profileable android:shell="true" />
     </application>
     <!-- Required to query activities that can process text, see:
          https://developer.android.com/training/package-visibility and

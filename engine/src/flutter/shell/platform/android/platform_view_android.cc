@@ -58,7 +58,9 @@ AndroidContext::ContextSettings CreateContextSettings(
   AndroidContext::ContextSettings settings;
   settings.enable_gpu_tracing = p_settings.enable_vulkan_gpu_tracing;
   settings.enable_validation = p_settings.enable_vulkan_validation;
-  settings.enable_surface_control = p_settings.enable_surface_control;
+  settings.enable_surface_control =
+      p_settings.enable_surface_control &&
+      android_get_device_api_level() >= kMinAPILevelHCPP;
   settings.enable_partial_repaint = p_settings.enable_partial_repaint;
   settings.impeller_flags.lazy_shader_mode =
       p_settings.impeller_enable_lazy_shader_mode;
@@ -134,7 +136,7 @@ static std::shared_ptr<flutter::AndroidContext> CreateAndroidContext(
     case AndroidRenderingAPI::kImpellerOpenGLES:
       return std::make_unique<AndroidContextGLImpeller>(
           std::make_unique<impeller::egl::Display>(), enable_opengl_gpu_tracing,
-          settings.enable_partial_repaint);
+          settings.enable_partial_repaint, settings.enable_surface_control);
     case AndroidRenderingAPI::kImpellerAutoselect:
       // Determine if we're using GL or Vulkan.
       return std::make_unique<AndroidContextDynamicImpeller>(settings);
@@ -195,15 +197,12 @@ void PlatformViewAndroid::NotifyCreated(
   if (android_surface_) {
     InstallFirstFrameCallback();
 
-    fml::AutoResetWaitableEvent latch;
     fml::TaskRunner::RunNowOrPostTask(
         task_runners_.GetRasterTaskRunner(),
-        [&latch, surface = android_surface_.get(),
-         native_window = std::move(native_window), jni_facade = jni_facade_]() {
+        [surface = android_surface_, native_window = std::move(native_window),
+         jni_facade = jni_facade_]() {
           surface->SetNativeWindow(native_window, jni_facade);
-          latch.Signal();
         });
-    latch.Wait();
   }
 
   PlatformView::NotifyCreated();
@@ -212,16 +211,13 @@ void PlatformViewAndroid::NotifyCreated(
 void PlatformViewAndroid::NotifySurfaceWindowChanged(
     fml::RefPtr<AndroidNativeWindow> native_window) {
   if (android_surface_) {
-    fml::AutoResetWaitableEvent latch;
     fml::TaskRunner::RunNowOrPostTask(
         task_runners_.GetRasterTaskRunner(),
-        [&latch, surface = android_surface_.get(),
-         native_window = std::move(native_window), jni_facade = jni_facade_]() {
+        [surface = android_surface_, native_window = std::move(native_window),
+         jni_facade = jni_facade_]() {
           surface->TeardownOnScreenContext();
           surface->SetNativeWindow(native_window, jni_facade);
-          latch.Signal();
         });
-    latch.Wait();
   }
 
   PlatformView::ScheduleFrame();
@@ -246,14 +242,10 @@ void PlatformViewAndroid::NotifyChanged(const DlISize& size) {
   if (!android_surface_) {
     return;
   }
-  fml::AutoResetWaitableEvent latch;
-  fml::TaskRunner::RunNowOrPostTask(
-      task_runners_.GetRasterTaskRunner(),  //
-      [&latch, surface = android_surface_.get(), size]() {
-        surface->OnScreenSurfaceResize(size);
-        latch.Signal();
-      });
-  latch.Wait();
+  fml::TaskRunner::RunNowOrPostTask(task_runners_.GetRasterTaskRunner(),
+                                    [surface = android_surface_, size]() {
+                                      surface->OnScreenSurfaceResize(size);
+                                    });
 }
 
 void PlatformViewAndroid::DispatchPlatformMessage(JNIEnv* env,
@@ -565,12 +557,8 @@ double PlatformViewAndroid::GetScaledFontSize(double unscaled_font_size,
 }
 
 bool PlatformViewAndroid::IsSurfaceControlEnabled() const {
-  // This needs to know if we're actually using HCPP.
   return android_meets_hcpp_criteria_ &&
-         android_context_->RenderingApi() ==
-             AndroidRenderingAPI::kImpellerVulkan &&
-         impeller::ContextVK::Cast(*android_context_->GetImpellerContext())
-             .GetShouldEnableSurfaceControlSwapchain();
+         android_context_->IsSurfaceControlEnabled();
 }
 
 void PlatformViewAndroid::SetupImpellerContext() {

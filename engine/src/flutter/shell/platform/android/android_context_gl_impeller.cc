@@ -9,6 +9,7 @@
 #include "flutter/impeller/renderer/backend/gles/reactor_gles.h"
 #include "flutter/impeller/toolkit/egl/context.h"
 #include "flutter/impeller/toolkit/egl/surface.h"
+#include "flutter/shell/platform/android/ahb_swapchain_gl.h"
 #include "impeller/entity/gles/entity_shaders_gles.h"
 #include "impeller/entity/gles/framebuffer_blend_shaders_gles.h"
 #if !SLIMPELLER
@@ -108,7 +109,8 @@ static std::shared_ptr<impeller::Context> CreateImpellerContext(
 AndroidContextGLImpeller::AndroidContextGLImpeller(
     std::unique_ptr<impeller::egl::Display> display,
     bool enable_gpu_tracing,
-    bool enable_partial_repaint)
+    bool enable_partial_repaint,
+    bool enable_surface_control)
     : AndroidContext(AndroidRenderingAPI::kImpellerOpenGLES),
       reactor_worker_(std::shared_ptr<ReactorWorker>(new ReactorWorker())),
       display_(std::move(display)),
@@ -184,6 +186,9 @@ AndroidContextGLImpeller::AndroidContextGLImpeller(
     return;
   }
 
+  enable_surface_control_ = enable_surface_control &&
+                            desc.api == impeller::egl::API::kOpenGLES3 &&
+                            AHBSwapchainGL::IsSupported();
   if (!offscreen_context->ClearCurrent()) {
     FML_LOG(ERROR) << "Could not clear offscreen context.";
     return;

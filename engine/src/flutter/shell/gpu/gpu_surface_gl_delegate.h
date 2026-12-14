@@ -33,6 +33,7 @@ struct GLFBOInfo {
   uint32_t fbo_id;
   // The frame buffer's existing damage (i.e. damage since it was last used).
   const std::optional<DlIRect> existing_damage;
+  bool is_valid = true;
 };
 
 // Information passed during presentation of a frame.

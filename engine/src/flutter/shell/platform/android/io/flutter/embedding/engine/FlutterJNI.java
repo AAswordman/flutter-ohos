@@ -1329,7 +1329,6 @@ public class FlutterJNI {
 
   @SuppressWarnings("unused")
   @SuppressLint("NewApi")
-  @UiThread
   public SurfaceControl.Transaction createTransaction() {
     if (platformViewsController2 == null) {
       throw new RuntimeException("");
@@ -1339,7 +1338,6 @@ public class FlutterJNI {
 
   @SuppressWarnings("unused")
   @SuppressLint("NewApi")
-  @UiThread
   public void swapTransactions() {
     if (platformViewsController2 == null) {
       throw new RuntimeException("");
@@ -1369,7 +1367,7 @@ public class FlutterJNI {
 
   @SuppressWarnings("unused")
   @SuppressLint("NewApi")
-  @UiThread
+  @Nullable
   public FlutterOverlaySurface createOverlaySurface2() {
     if (platformViewsController2 == null) {
       throw new RuntimeException(
