@@ -7,6 +7,11 @@ _src_root = "//flutter/third_party/flatbuffers"
 config("flatbuffers_public_configs") {
   include_dirs = [ "$_src_root/include" ]
 
+  if (is_ohos) {
+    # OpenHarmony's musl does not provide strtoll_l or strtoull_l.
+    defines = [ "FLATBUFFERS_LOCALE_INDEPENDENT=0" ]
+  }
+
   cflags = [ "-Wno-newline-eof" ]
 }
 

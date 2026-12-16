@@ -60,6 +60,7 @@ class PlatformViewOHOSNapi {
       std::unique_ptr<flutter::PlatformMessage> message);
 
   void FlutterViewOnFirstFrame(bool is_preload = false);
+  void FlutterViewOnCompositionFrame(const std::string& description);
   void FlutterViewOnPreEngineRestart();
   flutter::locale resolveNativeLocale(
       std::vector<flutter::locale> supportedLocales);

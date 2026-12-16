@@ -19,6 +19,37 @@ using PlatformViewLayerTest = LayerTest;
 
 using PlatformViewLayerDiffTest = DiffContextTest;
 
+// Records the exact geometry sent to native platform view compositors.
+class RecordingPlatformViewEmbedder : public MockViewEmbedder {
+ public:
+  void PrerollCompositeEmbeddedView(
+      int64_t view_id,
+      std::unique_ptr<EmbeddedViewParams> params) override {
+    last_params = std::move(params);
+  }
+
+  std::unique_ptr<EmbeddedViewParams> last_params;
+};
+
+TEST_F(PlatformViewLayerTest,
+       NativeGeometryIncludesLayerOffsetAndAncestorScale) {
+  auto platform_view =
+      std::make_shared<PlatformViewLayer>(DlPoint(10, 20), DlSize(30, 40), 7);
+  auto parent =
+      std::make_shared<TransformLayer>(DlMatrix::MakeScale({2, 3, 1}));
+  parent->Add(platform_view);
+  RecordingPlatformViewEmbedder embedder;
+  preroll_context()->view_embedder = &embedder;
+  parent->Preroll(preroll_context());
+  ASSERT_NE(embedder.last_params, nullptr);
+  EXPECT_EQ(embedder.last_params->finalBoundingRect(),
+            DlRect::MakeLTRB(20, 60, 80, 180));
+  EXPECT_EQ(
+      embedder.last_params->transformMatrix(),
+      DlMatrix::MakeScale({2, 3, 1}) * DlMatrix::MakeTranslation({10, 20}));
+  EXPECT_EQ(preroll_context()->state_stack.matrix(), DlMatrix());
+}
+
 TEST_F(PlatformViewLayerDiffTest, RetainedMovedAndRemovedViewDamage) {
   auto view =
       std::make_shared<PlatformViewLayer>(DlPoint(10, 20), DlSize(30, 40), 1);

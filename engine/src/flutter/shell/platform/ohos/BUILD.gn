@@ -131,6 +131,9 @@ source_set("flutter_ohos_sources") {
     "platform_message_handler_ohos.cpp",
     "platform_message_response_ohos.cpp",
     "platform_view_ohos.cpp",
+    "ohos_external_view_embedder.cpp",
+    "ohos_external_view_embedder.h",
+    "ohos_view_geometry.h",
     "vsync_waiter_ohos.cpp",
   ]
 

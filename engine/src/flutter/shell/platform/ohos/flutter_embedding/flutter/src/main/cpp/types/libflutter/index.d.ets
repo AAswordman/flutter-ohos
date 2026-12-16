@@ -117,8 +117,8 @@ export const nativeSpawn: (
 export const nativeRunBundleAndSnapshotFromLibrary: (
   nativeShellHolderId: number,
   bundlePath: string,
-  entrypointFunctionName: string,
-  pathToEntrypointFunction: string,
+  entrypointFunctionName: string | undefined,
+  pathToEntrypointFunction: string | undefined,
   assetManager: resourceManager.ResourceManager,
   entrypointArgs: Array<string>
 ) => void;

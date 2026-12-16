@@ -14,6 +14,12 @@ toolchain("custom") {
   cxx = "${toolchain_bin}/clang++"
   ar = "${toolchain_bin}/llvm-ar"
   ld = "${toolchain_bin}/clang++"
+  if (custom_linker != "") {
+    ld = custom_linker
+  }
+  if (custom_linker_flags != "") {
+    ld += " $custom_linker_flags"
+  }
   readelf = "${toolchain_bin}/llvm-readelf"
   nm = "${toolchain_bin}/llvm-nm"
   strip = "${toolchain_bin}/llvm-strip"

@@ -11,6 +11,7 @@ import { DVModel, DVModelChildren, DynamicView } from '../../view/DynamicView/dy
 import Any from '../../plugin/common/Any';
 import deviceInfo from '@ohos.deviceInfo';
 import flutter from 'libflutter.so';
+import { NativeViewComposition, NativeViewCompositions, NativeViewLayer } from '../../plugin/platform/NativeViewComposition';
 const TAG = "FlutterPage";
 
 /**
@@ -141,6 +142,9 @@ export struct FlutterPage {
         xComponentColor: this.xComponentColor,
         defaultFocusOnTouch: this.defaultFocusOnTouch
       })
+      ForEach(this.nativeViewCompositions, (layer: NativeViewComposition) => {
+        NativeViewLayer({ model: layer })
+      }, (layer: NativeViewComposition) => layer.id.toString())
       if (this.showSplashScreen) {
         this.splashScreenView();
       }
@@ -206,6 +210,21 @@ export struct FlutterPage {
         xComponentColor: this.xComponentColor,
         defaultFocusOnTouch: this.defaultFocusOnTouch
       })
+      .gesture(
+        PanGesture(this.panOption)
+          .onActionStart((event: GestureEvent) => {
+            this.flutterView?.onMouseWheel("actionStart", event);
+          })
+          .onActionUpdate((event: GestureEvent) => {
+            this.flutterView?.onMouseWheel("actionUpdate", event);
+          })
+          .onActionEnd((event: GestureEvent) => {
+            this.flutterView?.onMouseWheel("actionEnd", event);
+          })
+      )
+      ForEach(this.nativeViewCompositions, (layer: NativeViewComposition) => {
+        NativeViewLayer({ model: layer })
+      }, (layer: NativeViewComposition) => layer.id.toString())
 
       if (this.showSplashScreen) {
         this.splashScreenView();
@@ -242,18 +261,6 @@ export struct FlutterPage {
       });
       Log.d(TAG, "onDrop");
     })
-    .gesture(
-      PanGesture(this.panOption)
-        .onActionStart((event: GestureEvent) => {
-          this.flutterView?.onMouseWheel("actionStart", event);
-        })
-        .onActionUpdate((event: GestureEvent) => {
-          this.flutterView?.onMouseWheel("actionUpdate", event);
-        })
-        .onActionEnd((event: GestureEvent) => {
-          this.flutterView?.onMouseWheel("actionEnd", event);
-        })
-    )
   }
 
   /** Whether to show the splash screen. */
@@ -288,6 +295,7 @@ export struct FlutterPage {
 
   /** Root dynamic view model children, or undefined if not set. */
   @State rootDvModel: DVModelChildren | undefined = undefined
+  @State nativeViewCompositions: NativeViewCompositions = new NativeViewCompositions();
 
   private flutterView?: FlutterView | null
   private panOption: PanGestureOptions = new PanGestureOptions({ direction: PanDirection.Up | PanDirection.Down });
@@ -316,6 +324,7 @@ export struct FlutterPage {
     this.flutterView?.enableFrameCache(this.enableFrameCacheForSmooth);
 
     this.rootDvModel = this.flutterView!!.getDVModel().children
+    this.nativeViewCompositions = this.flutterView!!.getNativeViewCompositions();
   }
 
   /**

@@ -35,6 +35,7 @@
 #include "flutter/shell/platform/ohos/vsync_waiter_ohos.h"
 
 namespace flutter {
+class OHOSExternalViewEmbedder;
 
 enum class OhosThreadType {
   kPlatform,
@@ -165,6 +166,11 @@ class PlatformViewOHOS final : public PlatformView {
 
   void RunTask(OhosThreadType type, const fml::closure& task, int64_t millis = 0);
 
+  // Binds a native overlay surface without attaching it as the root
+  // FlutterView.
+  void SetPlatformViewOverlay(int64_t id, OHNativeWindow* window);
+  void RemovePlatformViewOverlay(int64_t id, OHNativeWindow* expected_window);
+
   void SetSemanticsBridge(std::shared_ptr<SemanticsBridge> bridge,
                           std::shared_ptr<std::mutex> mutex);
   void AccessibilityAnnounce(std::unique_ptr<char[]>& message);
@@ -208,6 +214,7 @@ class PlatformViewOHOS final : public PlatformView {
   std::shared_ptr<PlatformMessageHandlerOHOS> platform_message_handler_;
 
   std::shared_ptr<OhosSurfaceFactoryImpl> surface_factory_;
+  std::shared_ptr<OHOSExternalViewEmbedder> external_view_embedder_;
   std::map<int64_t, std::shared_ptr<OHOSExternalTexture>> all_external_texture_;
 
   std::shared_ptr<bool> enable_frame_cache_ = std::make_shared<bool>(true);

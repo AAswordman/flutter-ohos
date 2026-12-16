@@ -239,7 +239,12 @@ class Cache {
       tempStorage: getDownloadDir(),
       platform: _platform,
       httpClient: HttpClient(),
-      allowedBaseUrls: <String>[storageBaseUrl, ohosStorageBaseUrl, cipdBaseUrl],
+      allowedBaseUrls: <String>[
+        storageBaseUrl,
+        ohosStorageBaseUrl,
+        cipdBaseUrl,
+        'https://github.com/AAswordman/flutter-ohos/releases/download/',
+      ],
     );
   }
 

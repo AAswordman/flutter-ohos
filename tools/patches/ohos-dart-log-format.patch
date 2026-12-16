@@ -1,0 +1,27 @@
+diff --git a/runtime/vm/os_ohos.cc b/runtime/vm/os_ohos.cc
+--- a/runtime/vm/os_ohos.cc
++++ b/runtime/vm/os_ohos.cc
+@@ -593,8 +593,10 @@
+ void OS::Print(const char* format, ...) {
+   va_list args;
+   va_start(args, format);
+-  ((void)OH_LOG_Print(LOG_APP, LOG_INFO, 0x0000, "DartVM", format, args));
++  char* message = VSCreate(nullptr, format, args);
+   va_end(args);
++  ((void)OH_LOG_Print(LOG_APP, LOG_INFO, 0x0000, "DartVM", "%{public}s", message));
++  free(message);
+ }
+ 
+ void OS::VFPrint(FILE* stream, const char* format, va_list args) {
+@@ -673,8 +675,10 @@
+ void OS::PrintErr(const char* format, ...) {
+   va_list args;
+   va_start(args, format);
+-  ((void)OH_LOG_Print(LOG_APP, LOG_ERROR, 0x0000, "DartVM", format, args));
++  char* message = VSCreate(nullptr, format, args);
+   va_end(args);
++  ((void)OH_LOG_Print(LOG_APP, LOG_ERROR, 0x0000, "DartVM", "%{public}s", message));
++  free(message);
+ }
+ 
+ void OS::Init() {}

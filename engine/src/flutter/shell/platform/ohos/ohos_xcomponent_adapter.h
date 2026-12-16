@@ -105,6 +105,8 @@ class XComponentBase {
   bool is_engine_attached_ = false;
   bool is_surface_present_ = false;
   bool is_surface_preloaded_ = false;
+  bool is_platform_view_overlay_ = false;
+  int64_t platform_view_overlay_id_ = -1;
   OH_NativeXComponent* nativeXComponent_ = nullptr;
   ArkUI_AccessibilityProvider* provider_ = nullptr;
   void* window_ = nullptr;

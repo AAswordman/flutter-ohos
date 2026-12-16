@@ -878,6 +878,47 @@ void main() {
     expect(cache.requests, hasLength(2));
   });
 
+  testWithoutContext(
+    'OHOS native artifacts download a matching library and embedding release',
+    () async {
+      final fileSystem = MemoryFileSystem.test();
+      final cache = Cache.test(fileSystem: fileSystem, processManager: FakeProcessManager.any());
+      final artifacts = OHOSInternalBuildArtifacts(cache);
+      final File versionFile = cache
+          .getRoot()
+          .parent
+          .childDirectory('internal')
+          .childFile('engine.ohos.har.version');
+      versionFile.createSync(recursive: true);
+      versionFile.writeAsStringSync('3.41.10-ohos-0.0.2-beta.operit.19\n');
+      final updater = FakeArtifactUpdater();
+      final downloads = <String>[];
+      final destinations = <String>[];
+      updater.onDownloadZipArchive = (String message, Uri uri, Directory location) {
+        downloads.add(uri.toString());
+        destinations.add(location.basename);
+      };
+      expect(artifacts.version, '3.41.10-ohos-0.0.2-beta.operit.19');
+      await artifacts.updateInner(updater, fileSystem, FakeOperatingSystemUtils());
+      expect(destinations, <String>[
+        'ohos-arm64',
+        'ohos-arm64-profile',
+        'ohos-arm64-release',
+        'ohos-x64',
+        'ohos-x64-profile',
+        'ohos-x64-release',
+      ]);
+      expect(
+        downloads,
+        destinations.map(
+          (String target) =>
+              'https://github.com/AAswordman/flutter-ohos/releases/download/'
+              '3.41.10-ohos-0.0.2-beta.operit.19/$target-artifacts.zip',
+        ),
+      );
+    },
+  );
+
   testWithoutContext('Cache can delete stampfiles of artifacts', () {
     final FileSystem fileSystem = MemoryFileSystem.test();
     final artifactSet = FakeIosUsbArtifacts();

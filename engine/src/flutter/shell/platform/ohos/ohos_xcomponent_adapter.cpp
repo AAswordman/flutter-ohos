@@ -108,7 +108,7 @@ void XComponentAdapter::AttachFlutterEngine(std::string& id,
   if (findIter != xcomponetMap_.end()) {
     findIter->second->AttachFlutterEngine(shellholderId);
   }
-  if (OHOS_API_VERSION < 15) {
+  if (OHOS_API_VERSION < 15 && id.rfind("flutter-overlay:", 0) != 0) {
     SetCurrentXcomponentId(id);
   }
 }
@@ -496,6 +496,17 @@ void XComponentBase::AttachFlutterEngine(std::string shellholderId) {
   shellholder_ptr_ =
       reinterpret_cast<OHOSShellHolder*>(std::stoll(shellholderId_));
   is_engine_attached_ = true;
+  if (id_.rfind("flutter-overlay:", 0) == 0) {
+    is_platform_view_overlay_ = true;
+    platform_view_overlay_id_ =
+        std::stoll(id_.substr(id_.find_last_of(':') + 1));
+    if (window_ != nullptr) {
+      shellholder_ptr_->GetPlatformView()->SetPlatformViewOverlay(
+          platform_view_overlay_id_, static_cast<OHNativeWindow*>(window_));
+      is_surface_present_ = true;
+    }
+    return;
+  }
   if (window_ != nullptr) {
     if (provider_ != nullptr && shellholder_ptr_) {
       shellholder_ptr_->SetAccessibilityProvider(provider_);
@@ -524,6 +535,17 @@ void XComponentBase::PreDraw(std::string shellholderId, int width, int height) {
 }
 
 void XComponentBase::DetachFlutterEngine() {
+  if (is_platform_view_overlay_) {
+    if (shellholder_ptr_) {
+      shellholder_ptr_->GetPlatformView()->RemovePlatformViewOverlay(
+          platform_view_overlay_id_, static_cast<OHNativeWindow*>(window_));
+    }
+    shellholder_ptr_ = nullptr;
+    shellholderId_.clear();
+    is_engine_attached_ = false;
+    is_surface_present_ = false;
+    return;
+  }
   LOGD(
       "XComponentManger::DetachFlutterEngine xcomponentId:%{public}s, "
       "shellholderId:%{public}s",
@@ -639,6 +661,9 @@ void XComponentBase::OnSurfaceCreated(OH_NativeXComponent* component,
                shellholderId_.c_str());
   if (window_ != nullptr) {
     LOGE("OnSurfaceCreated with not null window %{public}p!", window_);
+    if (is_platform_view_overlay_) {
+      OH_NativeWindow_NativeObjectUnreference(window_);
+    }
   }
   window_ = window;
   int32_t ret = OH_NativeXComponent_GetXComponentSize(component, window,
@@ -671,6 +696,13 @@ void XComponentBase::OnSurfaceCreated(OH_NativeXComponent* component,
 
   provider_ = GetArkUIAccessibilityServiceProvider(nativeXComponent_);
 
+  if (is_platform_view_overlay_ && is_engine_attached_) {
+    shellholder_ptr_->GetPlatformView()->SetPlatformViewOverlay(
+        platform_view_overlay_id_, static_cast<OHNativeWindow*>(window));
+    is_surface_present_ = true;
+    return;
+  }
+
   if (is_engine_attached_) {
     if (provider_ != nullptr && shellholder_ptr_) {
       shellholder_ptr_->SetAccessibilityProvider(provider_);
@@ -695,6 +727,9 @@ void XComponentBase::OnSurfaceChanged(OH_NativeXComponent* component,
     LOGD("XComponent Current width:%{public}d,height:%{public}d",
          static_cast<int>(width_), static_cast<int>(height_));
   }
+  if (is_platform_view_overlay_) {
+    return;
+  }
   if (is_engine_attached_) {
     PlatformViewOHOSNapi::SurfaceChanged(std::stoll(shellholderId_), window,
                                          width_, height_);
@@ -705,6 +740,21 @@ void XComponentBase::OnSurfaceChanged(OH_NativeXComponent* component,
 
 void XComponentBase::OnSurfaceDestroyed(OH_NativeXComponent* component,
                                         void* window) {
+  if (is_platform_view_overlay_) {
+    // An old XComponent generation must not release its replacement's window.
+    if (window_ != window) {
+      return;
+    }
+    if (shellholder_ptr_) {
+      shellholder_ptr_->GetPlatformView()->RemovePlatformViewOverlay(
+          platform_view_overlay_id_, static_cast<OHNativeWindow*>(window));
+    }
+    if (window_)
+      OH_NativeWindow_NativeObjectUnreference(window_);
+    window_ = nullptr;
+    is_surface_present_ = false;
+    return;
+  }
   if (window_ != window) {
     LOGE("OnSurfaceDestroyed with different window: %{public}p=>%{public}p",
          window_, window);

@@ -615,6 +615,71 @@ public class AccessibilityBridgeTest {
     assertEquals(2, accessibilityBridge.getHoveredObjectId());
   }
 
+  /** Keeps referenced nodes out of hit testing until their geometry update arrives. */
+  @Test
+  public void itHoversAcrossIncrementalChildGeometryUpdates() {
+    AccessibilityViewEmbedder mockViewEmbedder = mock(AccessibilityViewEmbedder.class);
+    AccessibilityManager mockManager = mock(AccessibilityManager.class);
+    View mockRootView = mock(View.class);
+    Context context = mock(Context.class);
+    when(mockRootView.getContext()).thenReturn(context);
+    when(context.getPackageName()).thenReturn("test");
+    AccessibilityBridge accessibilityBridge =
+        setUpBridge(mockRootView, mockManager, mockViewEmbedder);
+    ViewParent mockParent = mock(ViewParent.class);
+    when(mockRootView.getParent()).thenReturn(mockParent);
+    when(mockManager.isEnabled()).thenReturn(true);
+    when(mockManager.isTouchExplorationEnabled()).thenReturn(true);
+
+    TestSemanticsNode root = new TestSemanticsNode();
+    root.right = 100;
+    root.bottom = 100;
+    TestSemanticsNode pendingChild =
+        new TestSemanticsNode() {
+          /** Encodes only the parent's reference until this child's update is sent separately. */
+          @Override
+          protected void addToBuffer(
+              ByteBuffer bytes,
+              ArrayList<String> strings,
+              ArrayList<ByteBuffer> stringAttributeArgs) {}
+        };
+    pendingChild.id = 1;
+    root.children.add(pendingChild);
+    TestSemanticsNode sibling = new TestSemanticsNode();
+    sibling.id = 2;
+    sibling.label = "sibling";
+    sibling.right = 100;
+    sibling.bottom = 100;
+    root.children.add(sibling);
+    root.toUpdate().sendUpdateToBridge(accessibilityBridge);
+
+    MotionEvent event = MotionEvent.obtain(1, 1, MotionEvent.ACTION_HOVER_ENTER, 30, 30, 0);
+    assertTrue(accessibilityBridge.onAccessibilityHoverEvent(event));
+    assertEquals(2, accessibilityBridge.getHoveredObjectId());
+    event.recycle();
+
+    TestSemanticsNode child = new TestSemanticsNode();
+    child.id = 1;
+    child.label = "child";
+    child.right = 20;
+    child.bottom = 20;
+    child.hitTestTransform[12] = 20;
+    child.hitTestTransform[13] = 20;
+    child.toUpdate().sendUpdateToBridge(accessibilityBridge);
+
+    event = MotionEvent.obtain(1, 2, MotionEvent.ACTION_HOVER_MOVE, 30, 30, 0);
+    assertTrue(accessibilityBridge.onAccessibilityHoverEvent(event));
+    assertEquals(1, accessibilityBridge.getHoveredObjectId());
+    event.recycle();
+
+    child.hitTestTransform[12] = 60;
+    child.toUpdate().sendUpdateToBridge(accessibilityBridge);
+    event = MotionEvent.obtain(1, 3, MotionEvent.ACTION_HOVER_MOVE, 30, 30, 0);
+    assertTrue(accessibilityBridge.onAccessibilityHoverEvent(event));
+    assertEquals(2, accessibilityBridge.getHoveredObjectId());
+    event.recycle();
+  }
+
   @Test
   public void itFindsPlatformViewsDuringHoverByDefault() {
     AccessibilityViewEmbedder mockViewEmbedder = mock(AccessibilityViewEmbedder.class);

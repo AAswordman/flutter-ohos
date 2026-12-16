@@ -17,6 +17,7 @@
 #include "flutter/lib/ui/window/viewport_metrics.h"
 #include "flutter/shell/common/shell_io_manager.h"
 #include "flutter/shell/platform/ohos/ohos_context_gl_skia.h"
+#include "flutter/shell/platform/ohos/ohos_external_view_embedder.h"
 #include "flutter/shell/platform/ohos/ohos_surface_gl_skia.h"
 #include "flutter/shell/platform/ohos/ohos_surface_software.h"
 #include "flutter/shell/platform/ohos/platform_message_response_ohos.h"
@@ -476,8 +477,36 @@ std::unique_ptr<Surface> PlatformViewOHOS::CreateRenderingSurface() {
 // |PlatformView|
 std::shared_ptr<ExternalViewEmbedder>
 PlatformViewOHOS::CreateExternalViewEmbedder() {
-  FML_DLOG(INFO) << "CreateExternalViewEmbedder";
-  return nullptr;
+  if (!external_view_embedder_) {
+    external_view_embedder_ = std::make_shared<OHOSExternalViewEmbedder>(
+        napi_facade_, surface_factory_, task_runners_);
+  }
+  return external_view_embedder_;
+}
+
+void PlatformViewOHOS::SetPlatformViewOverlay(int64_t id,
+                                              OHNativeWindow* window) {
+  OH_NativeWindow_NativeObjectReference(window);
+  auto owner =
+      std::shared_ptr<OHNativeWindow>(window, [](OHNativeWindow* value) {
+        OH_NativeWindow_NativeObjectUnreference(value);
+      });
+  auto embedder = std::static_pointer_cast<OHOSExternalViewEmbedder>(
+      CreateExternalViewEmbedder());
+  task_runners_.GetRasterTaskRunner()->PostTask(
+      [embedder, owner, id]() { embedder->SetOverlayWindow(id, owner); });
+  ScheduleFrame();
+}
+
+void PlatformViewOHOS::RemovePlatformViewOverlay(
+    int64_t id,
+    OHNativeWindow* expected_window) {
+  if (external_view_embedder_) {
+    task_runners_.GetRasterTaskRunner()->PostTask(
+        [embedder = external_view_embedder_, id, expected_window]() {
+          embedder->RemoveOverlayWindow(id, expected_window);
+        });
+  }
 }
 
 // |PlatformView|

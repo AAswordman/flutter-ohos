@@ -524,6 +524,22 @@ void PlatformViewOHOSNapi::FlutterViewOnTouchEvent(
   napi_close_handle_scope(env_, scope);
 }
 
+// Delivers one complete native composition transaction on the platform runner.
+void PlatformViewOHOSNapi::FlutterViewOnCompositionFrame(
+    const std::string& description) {
+  napi_handle_scope scope;
+  napi_open_handle_scope(env_, &scope);
+  napi_value argument;
+  napi_create_string_utf8(env_, description.c_str(), description.size(),
+                          &argument);
+  const auto status = fml::napi::InvokeJsMethod(
+      env_, ref_napi_obj_, "onCompositionFrame", 1, &argument);
+  if (status != napi_ok) {
+    FML_LOG(ERROR) << "Could not commit native platform-view composition";
+  }
+  napi_close_handle_scope(env_, scope);
+}
+
 void PlatformViewOHOSNapi::FlutterViewOnMouseEvent(
     const std::shared_ptr<std::string[]>& mousePacketString,
     const int& size) {

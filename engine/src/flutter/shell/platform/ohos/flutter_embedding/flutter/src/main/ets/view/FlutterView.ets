@@ -5,6 +5,7 @@
 */
 
 import FlutterEngine from '../embedding/engine/FlutterEngine';
+import { NativeViewCompositions } from '../plugin/platform/NativeViewComposition';
 import Log from '../util/Log';
 import { DVModel, DVModelChildren, DVModelEvents, DVModelParameters } from './DynamicView/dynamicView';
 import { display } from '@kit.ArkUI'
@@ -843,6 +844,13 @@ export class FlutterView {
    */
   getDVModel() {
     return this.dVModel;
+  }
+
+  private nativeViewCompositions: NativeViewCompositions = new NativeViewCompositions();
+
+  /** Returns native display layers independently of texture-backed platform views. */
+  getNativeViewCompositions(): NativeViewCompositions {
+    return this.nativeViewCompositions;
   }
 
   /**

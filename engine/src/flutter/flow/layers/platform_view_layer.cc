@@ -33,6 +33,8 @@ void PlatformViewLayer::Preroll(PrerollContext* context) {
   }
   context->has_platform_view = true;
   set_subtree_has_platform_view(true);
+  auto mutator = context->state_stack.save();
+  mutator.translate(offset_);
   MutatorsStack mutators;
   context->state_stack.fill(&mutators);
   std::unique_ptr<EmbeddedViewParams> params =

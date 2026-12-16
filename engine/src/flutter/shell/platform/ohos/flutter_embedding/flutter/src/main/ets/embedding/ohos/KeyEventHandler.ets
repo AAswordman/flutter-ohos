@@ -136,8 +136,8 @@ export class KeyEventHandler {
     if (keyText !== undefined) {
       // Check if it's a letter key (A-Z)
       const isLetter = event.keyCode >= KeyCode.KEYCODE_A && event.keyCode <= KeyCode.KEYCODE_Z;
-      // Use event.isCapsLockOn to check CapsLock state
-      const isCapsLockOn = event.isCapsLockOn !== undefined ? event.isCapsLockOn : false;
+      // Reads lock state through the public ArkUI modifier API.
+      const isCapsLockOn = this.getModifierKeyStateSafe(event, ['CapsLock']);
       // Use getModifierKeyState to check Shift state
       const isShiftPressed = this.getModifierKeyStateSafe(event, ['Shift']);
       // If CapsLock is enabled, reverse the case for letter keys
@@ -227,8 +227,8 @@ export class KeyEventHandler {
           // Check if it's NUMPAD_DOT key
           const isNumpadDotKey = event.keyCode === KeyCode.KEYCODE_NUMPAD_DOT;
           
-          // Use event.isNumLockOn to check NumLock state
-          const isNumLockOn = event.isNumLockOn !== undefined ? event.isNumLockOn : true; // Default to true if not available
+          // Reads lock state through the public ArkUI modifier API.
+          const isNumLockOn = this.getModifierKeyStateSafe(event, ['NumLock']);
           
           // When NumLock is on, block numpad number keys (0-9) and NUMPAD_DOT, allow other special keys to input symbols
           if ((isNumpadNumberKey || isNumpadDotKey) && !isNumLockOn) {

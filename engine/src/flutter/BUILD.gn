@@ -241,6 +241,7 @@ group("unittests") {
 
     if (is_mac || is_linux || is_win) {
       public_deps += [
+        "//flutter/shell/platform/ohos/tests:native_view_geometry_unittests",
         "//flutter/impeller:impeller_dart_unittests",
         "//flutter/impeller:impeller_unittests",
         "//flutter/impeller/toolkit/interop:example",

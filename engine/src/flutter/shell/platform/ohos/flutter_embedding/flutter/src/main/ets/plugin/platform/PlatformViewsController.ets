@@ -39,6 +39,8 @@ import { CustomTouchEvent, CustomTouchObject } from './CustomTouchEvent';
 import { NodeRenderType } from '@kit.ArkUI';
 import { PlatformViewInfo } from '../../embedding/ohos/PlatformViewInfo';
 import { EmbeddingNodeController } from '../../embedding/ohos/EmbeddingNodeController';
+import FlutterNapi from '../../embedding/engine/FlutterNapi';
+import { NativeCompositionFrame, NativeViewComposition } from './NativeViewComposition';
 
 /**
  * JSON representation of a DynamicView model.
@@ -104,6 +106,9 @@ const PLATFORM_VIEW_CANCEL_DRAINING = 'platformViewCancelDraining';
  * OpenHarmony {@code PlatformView} / {@code EmbeddingNodeController} instances attached to the host {@code FlutterView}.
  */
 export default class PlatformViewsController implements PlatformViewsHandler {
+  private nativeCompositions: Map<number, NativeViewComposition> = new Map();
+  private overlaySurfaces: Map<number, FlutterOverlaySurface> = new Map();
+  private flutterNapi: FlutterNapi | null = null;
   private registry: PlatformViewRegistryImpl;
   private context: Context | null = null;
   private flutterView: FlutterView | null = null;
@@ -144,10 +149,6 @@ export default class PlatformViewsController implements PlatformViewsHandler {
 
     let platformView: PlatformView = this.createPlatformView(request);
 
-    // OHOS currently relies on the texture composition path for the
-    // multi-PlatformView direction fix below. The platform-view-layer / hybrid
-    // branch remains a stub, so it is intentionally left outside the scope of
-    // this change.
     this.configureForHybridComposition(platformView, request);
   }
 
@@ -300,6 +301,18 @@ export default class PlatformViewsController implements PlatformViewsHandler {
     if (this.focusViewId == viewId) {
       this.clearFocus(viewId);
       this.focusViewId = -1;
+    }
+    const nativeComposition = this.nativeCompositions.get(viewId);
+    if (nativeComposition !== undefined) {
+      nativeComposition.visible = false;
+      const layers = this.flutterView?.getNativeViewCompositions();
+      if (layers !== undefined) {
+        const index = layers.indexOf(nativeComposition);
+        if (index >= 0) layers.splice(index, 1);
+        platformView.onFlutterViewDetached();
+      }
+      this.nativeCompositions.delete(viewId);
+      this.overlaySurfaces.delete(viewId);
     }
     this.platformViews.delete(viewId);
     this.platformViewParentInfo.delete(viewId);
@@ -499,7 +512,7 @@ export default class PlatformViewsController implements PlatformViewsHandler {
       // redirect updates to the wrong native node when multiple PlatformViews
       // are alive at the same time.
       nodeController?.setRenderOption(platformViewInfo.platformView, platformViewInfo.surfaceId,
-        NodeRenderType.RENDER_TYPE_TEXTURE, direction)
+        this.nativeCompositions.has(viewId) ? NodeRenderType.RENDER_TYPE_DISPLAY : NodeRenderType.RENDER_TYPE_TEXTURE, direction)
       nodeController?.rebuild()
     }
   }
@@ -538,7 +551,7 @@ export default class PlatformViewsController implements PlatformViewsHandler {
    * @throws Error as this method is not implemented
    */
   synchronizeToNativeViewHierarchy(yes: boolean): void {
-    throw new Error('Method not implemented.');
+    // Native display layers always follow complete raster frame transactions.
   }
 
   /**
@@ -614,9 +627,50 @@ export default class PlatformViewsController implements PlatformViewsHandler {
    * @private
    */
   private configureForHybridComposition(platformView: PlatformView, request: PlatformViewCreationRequest): void {
-    // This path is not implemented yet on OHOS. Keep that behavior explicit so
-    // future readers do not assume the texture-path fix also covers hybrid.
-    Log.i(TAG, "Using hybrid composition for platform view: " + request.viewId);
+    this.ensureFlutterViewAttached('create native platform view');
+    if (this.flutterNapi === null) throw new Error('Native composition requires an attached engine');
+    const node = new EmbeddingNodeController();
+    node.setRenderOption(platformView, '', NodeRenderType.RENDER_TYPE_DISPLAY, request.direction);
+    this.viewIdWithNodeController.set(request.viewId, node);
+    this.platformViewParentInfo.set(request.viewId,
+      new PlatformViewInfo(platformView, '', 0, 0, 0, 0, request.direction));
+    const composition = new NativeViewComposition(request.viewId, node, this.flutterNapi);
+    this.nativeCompositions.set(request.viewId, composition);
+    this.overlaySurfaces.set(request.viewId, new FlutterOverlaySurface(request.viewId));
+    this.nextOverlayLayerId = Math.max(this.nextOverlayLayerId, request.viewId + 1);
+    this.flutterView!.getNativeViewCompositions().push(composition);
+    platformView.onFlutterViewAttached(this.flutterView!.getDVModel());
+  }
+
+  /** Commits visibility, transforms, clipping and z order as one native frame. */
+  private commitCompositionFrame(frame: NativeCompositionFrame): void {
+    const layers = this.flutterView?.getNativeViewCompositions();
+    if (layers === undefined) return;
+    this.onBeginFrame();
+    const ordered: NativeViewComposition[] = [];
+    const visible = new Set<number>();
+    frame.views.forEach((view): void => {
+      const layer = this.nativeCompositions.get(view.id);
+      if (layer === undefined) return;
+      const wasVisible = layer.visible;
+      layer.update(frame, view);
+      if (layer.visible && !wasVisible) this.platformViews.get(view.id)?.onActive();
+      if (!layer.visible && wasVisible) this.platformViews.get(view.id)?.onInactive();
+      visible.add(view.id);
+      this.currentFrameUsedPlatformViewIds.add(view.id);
+      this.currentFrameUsedOverlayLayerIds.add(view.id);
+      ordered.push(layer);
+    });
+    this.nativeCompositions.forEach((layer, id): void => {
+      if (visible.has(id)) return;
+      if (layer.visible) this.platformViews.get(id)?.onInactive();
+      layer.visible = false;
+      ordered.push(layer);
+    });
+    const orderChanged = layers.length !== ordered.length ||
+      ordered.some((layer, index): boolean => layers[index] !== layer);
+    if (orderChanged) layers.splice(0, layers.length, ...ordered);
+    this.onEndFrame();
   }
 
   /**
@@ -689,6 +743,8 @@ export default class PlatformViewsController implements PlatformViewsHandler {
    * @param dartExecutor - The Dart executor for communication
    */
   public attach(context: Context, textureRegistry: TextureRegistry | null, dartExecutor: DartExecutor): void {
+    this.flutterNapi = dartExecutor.flutterNapi;
+    this.flutterNapi.compositionFrameHandler = (frame: NativeCompositionFrame): void => this.commitCompositionFrame(frame);
     this.context = context;
     this.textureRegistry = textureRegistry;
     this.platformViewsChannel = new PlatformViewsChannel(dartExecutor);
@@ -699,6 +755,8 @@ export default class PlatformViewsController implements PlatformViewsHandler {
    * Detaches the controller and cleans up resources.
    */
   public detach(): void {
+    if (this.flutterNapi !== null) this.flutterNapi.compositionFrameHandler = undefined;
+    this.flutterNapi = null;
     if (this.platformViewsChannel != null) {
       this.platformViewsChannel.setPlatformViewsHandler(null);
     }
@@ -727,6 +785,10 @@ export default class PlatformViewsController implements PlatformViewsHandler {
     }
 
     this.flutterView = newFlutterView;
+    this.nativeCompositions.forEach((layer): void => {
+      layer.visible = false;
+      this.flutterView!.getNativeViewCompositions().push(layer);
+    });
 
     // A FlutterView surface can be destroyed and later recreated while the
     // engine and PlatformViewsController stay alive. Reattach existing wrapper
@@ -780,6 +842,8 @@ export default class PlatformViewsController implements PlatformViewsHandler {
       }
     }
 
+    this.flutterView.getNativeViewCompositions().splice(0);
+    this.nativeCompositions.forEach((layer): void => { layer.visible = false; });
     this.destroyOverlaySurfaces();
     this.removeOverlaySurfaces();
     this.flutterView = null;
@@ -894,13 +958,6 @@ export default class PlatformViewsController implements PlatformViewsHandler {
   }
 
   /**
-   * Initializes the root image view if needed.
-   * @private
-   */
-  private initializeRootImageViewIfNeeded(): void {
-  }
-
-  /**
    * Called when an overlay surface should be displayed.
    * @param id - The overlay surface ID
    * @param x - The X position
@@ -909,6 +966,12 @@ export default class PlatformViewsController implements PlatformViewsHandler {
    * @param height - The height
    */
   public onDisplayOverlaySurface(id: number, x: number, y: number, width: number, height: number): void {
+    const layer = this.nativeCompositions.get(id);
+    if (layer === undefined || !this.overlaySurfaces.has(id)) {
+      throw new Error('No native platform view owns overlay surface ' + id);
+    }
+    layer.regions = [{ x: x, y: y, width: width, height: height }];
+    this.currentFrameUsedOverlayLayerIds.add(id);
   }
 
   /**
@@ -924,6 +987,7 @@ export default class PlatformViewsController implements PlatformViewsHandler {
    * Called at the end of each frame.
    */
   public onEndFrame(): void {
+    this.finishFrame(false);
   }
 
   /**
@@ -932,6 +996,13 @@ export default class PlatformViewsController implements PlatformViewsHandler {
    * @private
    */
   private finishFrame(isFrameRenderedUsingImageReaders: boolean): void {
+    if (isFrameRenderedUsingImageReaders) {
+      throw new Error('Native OHOS composition does not use image readers');
+    }
+    this.nativeCompositions.forEach((layer, id): void => {
+      if (!this.currentFrameUsedPlatformViewIds.has(id)) layer.visible = false;
+      if (!this.currentFrameUsedOverlayLayerIds.has(id)) layer.regions = [];
+    });
   }
 
   /**
@@ -939,7 +1010,9 @@ export default class PlatformViewsController implements PlatformViewsHandler {
    * @returns A new FlutterOverlaySurface instance
    */
   public createOverlaySurface(): FlutterOverlaySurface {
-    return new FlutterOverlaySurface(this.nextOverlayLayerId++);
+    const overlay = new FlutterOverlaySurface(this.nextOverlayLayerId++);
+    this.overlaySurfaces.set(overlay.getId(), overlay);
+    return overlay;
   }
 
   /**
@@ -947,6 +1020,11 @@ export default class PlatformViewsController implements PlatformViewsHandler {
    * @private
    */
   private destroyOverlaySurfaces(): void {
+    this.nativeCompositions.forEach((layer): void => {
+      layer.visible = false;
+      layer.regions = [];
+    });
+    this.currentFrameUsedOverlayLayerIds.clear();
   }
 
   /**
@@ -957,6 +1035,7 @@ export default class PlatformViewsController implements PlatformViewsHandler {
     if (!(this.flutterView instanceof FlutterView)) {
       return;
     }
+    this.flutterView.getNativeViewCompositions().splice(0);
   }
 
   /**

@@ -19,6 +19,7 @@ import Any from '../../plugin/common/Any';
 import FlutterManager from '../ohos/FlutterManager';
 import deviceInfo from '@ohos.deviceInfo';
 import TouchEventProcessor from '../ohos/TouchEventProcessor';
+import { NativeCompositionFrame } from '../../plugin/platform/NativeViewComposition';
 import BuildProfile from '../../../../../BuildProfile';
 import { Action } from '../engine/systemchannels/AccessibilityChannel';
 
@@ -56,6 +57,14 @@ interface PendingMessage {
  * handling initialization, message passing, viewport management, and lifecycle events.
  */
 export default class FlutterNapi {
+  compositionFrameHandler?: (frame: NativeCompositionFrame) => void;
+
+  /** Applies one rasterizer transaction to the engine's own ArkUI display tree. */
+  onCompositionFrame(description: string): void {
+    if (this.isAttached()) {
+      this.compositionFrameHandler?.(JSON.parse(description) as NativeCompositionFrame);
+    }
+  }
   private static hasInit: boolean = false;
   /** Whether the native methods have been implemented. */
   hasImplemented: boolean = false;

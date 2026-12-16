@@ -690,6 +690,44 @@ class OHOSInternalBuildArtifacts extends EngineCachedArtifact {
 
   @override
   String? get version => cache.getVersionFor('engine.ohos.har');
+
+  /// Resolves native engine artifacts from the fork's versioned release assets.
+  Uri _releaseAsset(String cacheDirectory) {
+    return Uri.parse(
+      'https://github.com/AAswordman/flutter-ohos/releases/download/'
+      '$version/$cacheDirectory-artifacts.zip',
+    );
+  }
+
+  /// Checks every native target against the same published engine version.
+  @override
+  Future<bool> checkForArtifacts(String? engineVersion) async {
+    for (final List<String> binary in getBinaryDirs()) {
+      if (!await cache.doesRemoteExist(
+        'Checking OHOS engine ${binary[0]} is available...',
+        _releaseAsset(binary[0]),
+      )) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// Installs matching native libraries and ArkUI embedding code together.
+  @override
+  Future<void> updateInner(
+    ArtifactUpdater artifactUpdater,
+    FileSystem fileSystem,
+    OperatingSystemUtils operatingSystemUtils,
+  ) async {
+    for (final List<String> binary in getBinaryDirs()) {
+      await artifactUpdater.downloadZipArchive(
+        'Downloading OHOS engine ${binary[0]}...',
+        _releaseAsset(binary[0]),
+        fileSystem.directory(fileSystem.path.join(location.path, binary[0])),
+      );
+    }
+  }
 }
 
 /// A cached artifact containing Gradle Wrapper scripts and binaries.

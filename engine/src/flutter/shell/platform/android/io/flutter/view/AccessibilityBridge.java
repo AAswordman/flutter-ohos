@@ -2858,7 +2858,9 @@ public class AccessibilityBridge extends AccessibilityNodeProvider {
       if (x < left || x >= right || y < top || y >= bottom) return null;
       final float[] transformedPoint = new float[4];
       for (SemanticsNode child : childrenInHitTestOrder) {
-        if (child.hasFlag(Flag.IS_HIDDEN)) {
+        // Child references can arrive before their geometry in incremental semantics updates.
+        // A node cannot participate in hit testing until its coordinate mapping is available.
+        if (child.hitTestTransform == null || child.hasFlag(Flag.IS_HIDDEN)) {
           continue;
         }
         child.ensureInverseTransform();
