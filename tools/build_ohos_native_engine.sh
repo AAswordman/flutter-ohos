@@ -30,7 +30,8 @@ apply_dependency_patch flutter/third_party/zlib \
 apply_dependency_patch flutter/third_party/dart \
   "$root/tools/patches/ohos-dart-log-format.patch"
 python3 flutter/tools/gn --ohos --ohos-cpu "$cpu" --runtime-mode "$mode" \
-  --no-goma --llvm18 --unuse-bisheng --no-prebuilt-dart-sdk --ohos-api-int 20 \
+  --no-goma --llvm18 --unuse-bisheng --no-prebuilt-dart-sdk \
+  --no-enable-unittests --ohos-api-int 20 \
   --target-sysroot "$sdk/sysroot" \
   --gn-args "custom_toolchain=\"$root/engine/src/flutter/buildtools/linux-x64/clang\" custom_target_triple=\"$triple\" custom_linker=\"$sdk/llvm/bin/clang++\" custom_linker_flags=\"--ld-path=$root/engine/src/flutter/buildtools/linux-x64/clang/bin/ld.lld -Wl,--threads=${ENGINE_LINK_JOBS:-4},--lto-partitions=1\""
 targets=(flutter/shell/platform/ohos:flutter_shell_native)
