@@ -194,6 +194,7 @@ if (is_android) {
       ":unittests_fixtures",
       ":vulkan",
       "//flutter/testing",
+      "//flutter/testing/android/native_activity:gtest_activity",
     ]
 
     defines = [ "TESTING" ]

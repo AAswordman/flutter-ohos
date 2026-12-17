@@ -35,7 +35,8 @@ class RenderPassBuilderVK {
       LoadAction load_action,
       StoreAction store_action,
       vk::ImageLayout current_layout = vk::ImageLayout::eUndefined,
-      bool is_swapchain = false);
+      bool is_swapchain = false,
+      vk::ImageLayout resolve_layout = vk::ImageLayout::eUndefined);
 
   RenderPassBuilderVK& SetDepthStencilAttachment(PixelFormat format,
                                                  SampleCount sample_count,

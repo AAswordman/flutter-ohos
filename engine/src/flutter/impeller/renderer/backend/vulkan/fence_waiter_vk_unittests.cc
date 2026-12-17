@@ -93,11 +93,36 @@ TEST(FenceWaiterVKTest, AddFenceDoesNothingIfTerminating) {
     waiter->Terminate();
 
     auto fence = device.createFenceUnique({}).value;
-    waiter->AddFence(std::move(fence), [&signal]() { signal.Signal(); });
+    EXPECT_FALSE(
+        waiter->AddFence(std::move(fence), [&signal]() { signal.Signal(); }));
+    EXPECT_TRUE(fence);
   }
 
   // Ensure the fence did _not_ signal.
   EXPECT_TRUE(signal.WaitWithTimeout(fml::TimeDelta::FromMilliseconds(100)));
+}
+
+TEST(FenceWaiterVKTest, RetiresSubmittedFenceIfShutdownRacesRegistration) {
+  bool waited = false;
+  bool callback_ran = false;
+  auto context = MockVulkanContextBuilder()
+                     .SetWaitForFencesCallback([&](VkDevice, uint32_t count,
+                                                   const VkFence* fences,
+                                                   VkBool32, uint64_t) {
+                       EXPECT_EQ(count, 1u);
+                       EXPECT_NE(fences[0], VK_NULL_HANDLE);
+                       waited = true;
+                       return VK_SUCCESS;
+                     })
+                     .Build();
+  auto waiter = context->GetFenceWaiter();
+  waiter->Terminate();
+  auto fence = context->GetDevice().createFenceUnique({}).value;
+  ASSERT_TRUE(fence);
+  EXPECT_FALSE(waiter->AddSubmittedFence(std::move(fence),
+                                         [&] { callback_ran = true; }));
+  EXPECT_TRUE(waited);
+  EXPECT_FALSE(callback_ran);
 }
 
 TEST(FenceWaiterVKTest, InProgressFencesStillWaitIfTerminated) {

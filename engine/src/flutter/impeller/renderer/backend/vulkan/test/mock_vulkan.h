@@ -152,6 +152,8 @@ void SetSwapchainImageSize(ISize size);
 std::vector<VkImageMemoryBarrier>& GetImageMemoryBarriers(
     VkCommandBuffer buffer);
 
+VkRect2D GetLastScissor(VkCommandBuffer buffer);
+
 }  // namespace testing
 }  // namespace impeller
 

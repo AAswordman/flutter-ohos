@@ -5,6 +5,7 @@
 #include "flutter/testing/testing.h"  // IWYU pragma: keep
 #include "gtest/gtest.h"
 #include "impeller/core/formats.h"
+#include "impeller/renderer/backend/vulkan/command_buffer_vk.h"
 #include "impeller/renderer/backend/vulkan/render_pass_builder_vk.h"
 #include "impeller/renderer/backend/vulkan/render_pass_vk.h"
 #include "impeller/renderer/backend/vulkan/test/mock_vulkan.h"
@@ -13,6 +14,36 @@
 
 namespace impeller {
 namespace testing {
+
+TEST(RenderPassVK, RestoredScissorStaysInsidePartialRenderArea) {
+  auto context = MockVulkanContextBuilder().Build();
+  auto buffer = context->CreateCommandBuffer();
+  RenderTargetAllocator allocator(context->GetResourceAllocator());
+  auto target = allocator.CreateOffscreenMSAA(*context, {100, 100}, 1);
+  target.SetRenderArea(IRect::MakeLTRB(20, 30, 80, 110));
+  auto pass = buffer->CreateRenderPass(target);
+  ASSERT_TRUE(pass);
+  const auto commands = CommandBufferVK::Cast(*buffer).GetCommandBuffer();
+
+  pass->SetScissor(IRect32::MakeLTRB(50, 40, 90, 70));
+  auto clipped = GetLastScissor(commands);
+  EXPECT_EQ(clipped.offset.x, 50);
+  EXPECT_EQ(clipped.offset.y, 40);
+  EXPECT_EQ(clipped.extent.width, 30u);
+  EXPECT_EQ(clipped.extent.height, 30u);
+
+  pass->SetScissor(IRect32::MakeWH(100, 100));
+  auto restored = GetLastScissor(commands);
+  EXPECT_EQ(restored.offset.x, 20);
+  EXPECT_EQ(restored.offset.y, 30);
+  EXPECT_EQ(restored.extent.width, 60u);
+  EXPECT_EQ(restored.extent.height, 70u);
+
+  pass->SetScissor(IRect32::MakeWH(10, 10));
+  EXPECT_EQ(GetLastScissor(commands).extent.width, 0u);
+  EXPECT_EQ(GetLastScissor(commands).extent.height, 0u);
+  EXPECT_TRUE(pass->EncodeCommands());
+}
 
 TEST(RenderPassVK, DoesNotRedundantlySetStencil) {
   std::shared_ptr<ContextVK> context = MockVulkanContextBuilder().Build();

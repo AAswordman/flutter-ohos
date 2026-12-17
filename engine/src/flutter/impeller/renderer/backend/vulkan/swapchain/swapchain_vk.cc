@@ -78,7 +78,12 @@ std::shared_ptr<SwapchainVK> SwapchainVK::Create(
   }
 
   // Fallback to KHR swapchains if AHB swapchains aren't available.
-  return Create(context, std::move(surface), window.GetSize(), enable_msaa);
+  auto swapchain =
+      Create(context, std::move(surface), window.GetSize(), enable_msaa);
+  if (swapchain) {
+    FML_LOG(IMPORTANT) << "Vulkan swapchain=KHR size=" << window.GetSize();
+  }
+  return swapchain;
 }
 #endif  // FML_OS_ANDROID
 

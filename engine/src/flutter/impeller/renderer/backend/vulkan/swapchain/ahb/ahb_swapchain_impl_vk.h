@@ -22,8 +22,9 @@ namespace impeller {
 using CreateTransactionCB = std::function<android::SurfaceTransaction()>;
 
 struct AHBFrameSynchronizerVK {
-  vk::UniqueSemaphore render_ready = {};
+  SharedHandleVK<vk::Semaphore> render_ready;
   std::shared_ptr<ExternalSemaphoreVK> present_ready;
+  std::shared_ptr<CommandBuffer> ready_cmd_buffer;
   std::shared_ptr<CommandBuffer> final_cmd_buffer;
 };
 
@@ -126,7 +127,11 @@ class AHBSwapchainImplVK final
 
   bool Present(const std::shared_ptr<AHBTextureSourceVK>& texture);
 
-  vk::UniqueSemaphore CreateRenderReadySemaphore(fml::UniqueFD& fd) const;
+  bool AcquireOwnership(const std::shared_ptr<Context>& context,
+                        const std::shared_ptr<AHBTextureSourceVK>& texture);
+
+  SharedHandleVK<vk::Semaphore> CreateRenderReadySemaphore(
+      fml::UniqueFD& fd) const;
 
   std::shared_ptr<ExternalSemaphoreVK> SubmitSignalForPresentReady(
       const std::shared_ptr<AHBTextureSourceVK>& texture);

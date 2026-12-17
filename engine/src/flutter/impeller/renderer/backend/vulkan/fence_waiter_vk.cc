@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <limits>
 #include <utility>
 #ifdef FML_OS_OHOS
 #include <qos/qos.h>
@@ -66,7 +67,7 @@ FenceWaiterVK::~FenceWaiterVK() {
   Terminate();
 }
 
-bool FenceWaiterVK::AddFence(vk::UniqueFence fence,
+bool FenceWaiterVK::AddFence(vk::UniqueFence&& fence,
                              const fml::closure& callback) {
   if (!fence || !callback) {
     return false;
@@ -81,6 +82,24 @@ bool FenceWaiterVK::AddFence(vk::UniqueFence fence,
   }
   wait_set_cv_.notify_one();
   return true;
+}
+
+bool FenceWaiterVK::AddSubmittedFence(vk::UniqueFence fence,
+                                      const fml::closure& callback) {
+  if (AddFence(std::move(fence), callback)) {
+    return true;
+  }
+  // The fence is already pending. Drain it before releasing the command
+  // buffer, without invoking the completion callback after termination.
+  if (fence) {
+    auto result = fence.getOwner().waitForFences(
+        *fence, true, std::numeric_limits<uint64_t>::max());
+    if (result != vk::Result::eSuccess) {
+      VALIDATION_LOG << "Failed to retire submitted fence: "
+                     << vk::to_string(result);
+    }
+  }
+  return false;
 }
 
 static std::vector<vk::Fence> GetFencesForWaitSet(const WaitSet& set) {

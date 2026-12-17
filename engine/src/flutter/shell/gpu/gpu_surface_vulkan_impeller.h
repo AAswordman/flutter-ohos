@@ -57,6 +57,7 @@ class GPUSurfaceVulkanImpeller final : public Surface {
 
   // Frame counter used to rate-limit partial repaint diagnostics logs.
   uint32_t frames_since_partial_repaint_log_ = 0;
+  uint32_t consecutive_acquire_failures_ = 0;
 
   // Accumulated damage for each framebuffer; Key is the swapchain image index
   // for each drawable.

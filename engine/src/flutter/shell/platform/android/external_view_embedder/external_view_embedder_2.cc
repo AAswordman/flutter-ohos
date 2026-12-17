@@ -17,7 +17,9 @@ AndroidExternalViewEmbedder2::AndroidExternalViewEmbedder2(
     : ExternalViewEmbedder(),
       jni_facade_(std::move(jni_facade)),
       surface_factory_(std::move(surface_factory)),
-      task_runners_(task_runners) {}
+      task_runners_(task_runners) {
+  FML_LOG(IMPORTANT) << "Android HCPP enabled (AndroidExternalViewEmbedder2).";
+}
 
 // |ExternalViewEmbedder|
 void AndroidExternalViewEmbedder2::PrerollCompositeEmbeddedView(
@@ -207,6 +209,7 @@ void AndroidExternalViewEmbedder2::PrepareFlutterView(
   if (frame_size_ != frame_size) {
     overlay_bounds_ = {};
     if (overlay_) {
+      FML_LOG(IMPORTANT) << "HCPP resizing overlay to " << frame_size;
       overlay_->android_surface->OnScreenSurfaceResize(frame_size);
     }
     task_runners_.GetPlatformTaskRunner()->PostTask([jni_facade = jni_facade_,
@@ -255,6 +258,8 @@ std::unique_ptr<SurfaceFrame> AndroidExternalViewEmbedder2::AcquireOverlayFrame(
       return nullptr;
     }
     auto android_surface = surface_factory_->CreateSurface();
+    FML_LOG(IMPORTANT) << "HCPP creating overlay id=" << metadata->id
+                       << " size=" << frame_size_;
     if (!android_surface || !android_surface->IsValid() ||
         !android_surface->SetNativeWindow(metadata->window, jni_facade_)) {
       return nullptr;

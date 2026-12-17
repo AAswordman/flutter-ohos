@@ -28,6 +28,7 @@ struct MockCommandBuffer {
       : called_functions_(std::move(called_functions)) {}
   std::shared_ptr<std::vector<std::string>> called_functions_;
   std::vector<VkImageMemoryBarrier> image_memory_barriers_;
+  VkRect2D last_scissor_ = {};
 };
 
 struct MockQueryPool {};
@@ -498,6 +499,9 @@ void vkCmdSetScissor(VkCommandBuffer commandBuffer,
   MockCommandBuffer* mock_command_buffer =
       reinterpret_cast<MockCommandBuffer*>(commandBuffer);
   mock_command_buffer->called_functions_->push_back("vkCmdSetScissor");
+  if (scissorCount > 0) {
+    mock_command_buffer->last_scissor_ = pScissors[0];
+  }
 }
 
 void vkCmdSetViewport(VkCommandBuffer commandBuffer,
@@ -1093,6 +1097,10 @@ std::shared_ptr<std::vector<std::string>> GetMockVulkanFunctions(
 
 void SetSwapchainImageSize(ISize size) {
   currentImageSize = size;
+}
+
+VkRect2D GetLastScissor(VkCommandBuffer buffer) {
+  return reinterpret_cast<MockCommandBuffer*>(buffer)->last_scissor_;
 }
 
 std::vector<VkImageMemoryBarrier>& GetImageMemoryBarriers(

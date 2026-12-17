@@ -70,7 +70,7 @@ fml::Status CommandQueueVK::Submit(
 
   // Submit will proceed, call callback with true when it is done and do not
   // call when `reset` is collected.
-  auto added_fence = context->GetFenceWaiter()->AddFence(
+  auto added_fence = context->GetFenceWaiter()->AddSubmittedFence(
       std::move(fence), [completion_callback, tracked_objects = std::move(
                                                   tracked_objects)]() mutable {
         // Ensure tracked objects are destructed before calling any final

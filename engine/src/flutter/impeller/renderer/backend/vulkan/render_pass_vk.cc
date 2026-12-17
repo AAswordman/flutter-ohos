@@ -99,7 +99,10 @@ SharedHandleVK<vk::RenderPass> RenderPassVK::CreateVKRenderPass(
         attachment.load_action,                                               //
         attachment.store_action,                                              //
         /*current_layout=*/TextureVK::Cast(*attachment.texture).GetLayout(),  //
-        /*is_swapchain=*/is_swapchain);
+        /*is_swapchain=*/is_swapchain,
+        attachment.resolve_texture
+            ? TextureVK::Cast(*attachment.resolve_texture).GetLayout()
+            : vk::ImageLayout::eUndefined);
     return true;
   });
 
@@ -163,6 +166,18 @@ RenderPassVK::RenderPassVK(const std::shared_ptr<const Context>& context,
   }
 
   const auto& target_size = render_target_.GetRenderTargetSize();
+  auto bounds = IRect::MakeSize(target_size);
+  if (auto damage = render_target_.GetRenderArea()) {
+    bounds = bounds.IntersectionOrEmpty(*damage);
+    if (bounds.IsEmpty()) {
+      VALIDATION_LOG << "Empty Vulkan render area.";
+      return;
+    }
+  }
+  render_area_ = IRect32::MakeLTRB(static_cast<int32_t>(bounds.GetLeft()),
+                                   static_cast<int32_t>(bounds.GetTop()),
+                                   static_cast<int32_t>(bounds.GetRight()),
+                                   static_cast<int32_t>(bounds.GetBottom()));
 
   render_pass_ = CreateVKRenderPass(vk_context, frame_data.render_pass,
                                     command_buffer_, is_swapchain);
@@ -222,22 +237,10 @@ RenderPassVK::RenderPassVK(const std::shared_ptr<const Context>& context,
   vk::RenderPassBeginInfo pass_info;
   pass_info.renderPass = *render_pass_;
   pass_info.framebuffer = *framebuffer;
-  auto render_area = render_target_.GetRenderArea();
-  if (render_area.has_value()) {
-    pass_info.renderArea.offset.x =
-        static_cast<uint32_t>(render_area.value().GetX());
-    pass_info.renderArea.offset.y =
-        static_cast<uint32_t>(render_area.value().GetY());
-    pass_info.renderArea.extent.width =
-        static_cast<uint32_t>(render_area.value().GetWidth());
-    pass_info.renderArea.extent.height =
-        static_cast<uint32_t>(render_area.value().GetHeight());
-  } else {
-    pass_info.renderArea.extent.width =
-        static_cast<uint32_t>(target_size.width);
-    pass_info.renderArea.extent.height =
-        static_cast<uint32_t>(target_size.height);
-  }
+  pass_info.renderArea.offset =
+      vk::Offset2D(render_area_.GetX(), render_area_.GetY());
+  pass_info.renderArea.extent =
+      vk::Extent2D(render_area_.GetWidth(), render_area_.GetHeight());
   pass_info.setPClearValues(clears.data());
   pass_info.setClearValueCount(clear_count);
 
@@ -264,20 +267,7 @@ RenderPassVK::RenderPassVK(const std::shared_ptr<const Context>& context,
                               .setMaxDepth(1.0f);
   command_buffer_vk_.setViewport(0, 1, &viewport);
 
-  // Set the initial scissor.
-  auto sc = IRect32::MakeSize(target_size);
-  if (render_area.has_value()) {
-    const auto& ra = render_area.value();
-    sc = IRect32::MakeLTRB(static_cast<int32_t>(ra.GetLeft()),
-                           static_cast<int32_t>(ra.GetTop()),
-                           static_cast<int32_t>(ra.GetRight()),
-                           static_cast<int32_t>(ra.GetBottom()));
-  }
-  vk::Rect2D scissor =
-      vk::Rect2D()
-          .setOffset(vk::Offset2D(sc.GetX(), sc.GetY()))
-          .setExtent(vk::Extent2D(sc.GetWidth(), sc.GetHeight()));
-  command_buffer_vk_.setScissor(0, 1, &scissor);
+  SetScissor(render_area_);
 
   // Set the initial stencil reference.
   command_buffer_vk_.setStencilReference(
@@ -421,6 +411,9 @@ void RenderPassVK::SetViewport(Viewport viewport) {
 
 // |RenderPass|
 void RenderPassVK::SetScissor(IRect32 scissor) {
+  // Clip restores can set a full-target scissor mid-pass. Every draw must
+  // remain inside the render area, including after those restores.
+  scissor = scissor.IntersectionOrEmpty(render_area_);
   vk::Rect2D scissor_vk =
       vk::Rect2D()
           .setOffset(vk::Offset2D(scissor.GetX(), scissor.GetY()))

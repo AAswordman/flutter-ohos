@@ -32,6 +32,7 @@ class RenderPassVK final : public RenderPass {
   bool is_valid_ = false;
 
   vk::CommandBuffer command_buffer_vk_;
+  IRect32 render_area_;
   std::shared_ptr<Texture> color_image_vk_;
   std::shared_ptr<Texture> resolve_image_vk_;
   uint32_t current_stencil_ = 0;

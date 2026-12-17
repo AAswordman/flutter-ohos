@@ -101,6 +101,7 @@ std::unique_ptr<SurfaceFrame> GPUSurfaceVulkanImpeller::AcquireFrame(
     int image_key = context_vk.GetCurrentImageIndex();
     if (context_vk.GetAndResetChangedFlag()) {
       damage_.clear();
+      consecutive_acquire_failures_ = 0;
 #ifdef FML_OS_OHOS
       aiks_context_->GetContentContext().SetTargetColorSpace(
           context_vk.GetTargetColorSpace());
@@ -108,9 +109,16 @@ std::unique_ptr<SurfaceFrame> GPUSurfaceVulkanImpeller::AcquireFrame(
     }
 
     if (!surface) {
-      FML_LOG(ERROR) << "No surface available.";
+      if (++consecutive_acquire_failures_ == 1 ||
+          consecutive_acquire_failures_ % 120 == 0) {
+        FML_LOG(ERROR) << "No surface available. images="
+                       << context_vk.GetImagesCount()
+                       << " current=" << image_key
+                       << " failures=" << consecutive_acquire_failures_;
+      }
       return nullptr;
     }
+    consecutive_acquire_failures_ = 0;
 
     impeller::RenderTarget render_target = surface->GetRenderTarget();
     auto cull_rect =
@@ -193,13 +201,19 @@ std::unique_ptr<SurfaceFrame> GPUSurfaceVulkanImpeller::AcquireFrame(
         context_vk.SetRenderArea(std::nullopt);
       }
 
-      return impeller::RenderToTarget(
+      const bool rendered = impeller::RenderToTarget(
           aiks_context->GetContentContext(),                                //
           render_target,                                                    //
           display_list,                                                     //
           cull_rect,                                                        //
           /*reset_host_buffer=*/surface_frame.submit_info().frame_boundary  //
       );
+      if (!rendered) {
+        // Encode can submit intermediate passes before failing. The submit
+        // callback will not run, so no image has a trustworthy damage history.
+        damage_.clear();
+      }
+      return rendered;
     };
 
     SurfaceFrame::FramebufferInfo framebuffer_info;

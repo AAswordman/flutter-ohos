@@ -31,7 +31,12 @@ class GTestActivity final : public NativeActivity {
   // |NativeActivity|
   void OnNativeWindowCreated(ANativeWindow* window) override;
 
+  // Borrowed for the duration of RUN_ALL_TESTS on the activity test thread.
+  // Standalone test executables do not have an Android window.
+  static ANativeWindow* GetTestWindow() { return test_window_; }
+
  private:
+  inline static thread_local ANativeWindow* test_window_ = nullptr;
   fml::Thread background_thread_;
 };
 

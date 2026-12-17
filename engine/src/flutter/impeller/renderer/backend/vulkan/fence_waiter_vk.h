@@ -35,7 +35,13 @@ class FenceWaiterVK {
 
   void Terminate();
 
-  bool AddFence(vk::UniqueFence fence, const fml::closure& callback);
+  // Transfers ownership only on success. If shutdown has begun, the caller
+  // still owns the fence and must retire any submission using it.
+  bool AddFence(vk::UniqueFence&& fence, const fml::closure& callback);
+
+  // Only for fences already submitted to a queue. Keeps the callback's
+  // captures alive through completion even if shutdown races registration.
+  bool AddSubmittedFence(vk::UniqueFence fence, const fml::closure& callback);
 
 #ifdef FML_OS_OHOS
   void setQosOnLowMemory(int64_t lowMemoryLevel);

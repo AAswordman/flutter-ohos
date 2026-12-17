@@ -42,7 +42,8 @@ RenderPassBuilderVK& RenderPassBuilderVK::SetColorAttachment(
     LoadAction load_action,
     StoreAction store_action,
     vk::ImageLayout current_layout,
-    bool is_swapchain) {
+    bool is_swapchain,
+    vk::ImageLayout resolve_layout) {
   vk::AttachmentDescription desc;
   desc.format = ToVKImageFormat(format);
   desc.samples = ToVKSampleCount(sample_count);
@@ -50,32 +51,37 @@ RenderPassBuilderVK& RenderPassBuilderVK::SetColorAttachment(
   desc.storeOp = ToVKAttachmentStoreOp(store_action, false);
   desc.stencilLoadOp = vk::AttachmentLoadOp::eDontCare;
   desc.stencilStoreOp = vk::AttachmentStoreOp::eDontCare;
-  if (load_action == LoadAction::kLoad) {
+  // AHB swapchain images enter every pass in GENERAL, including the first
+  // full repaint whose render pass is cached for later partial repaints.
+  // UNDEFINED would discard pixels outside renderArea even with a scissor.
+  const bool performs_resolves = StoreActionPerformsResolve(store_action);
+  if (load_action == LoadAction::kLoad ||
+      (is_swapchain && !performs_resolves &&
+       current_layout == vk::ImageLayout::eGeneral)) {
     desc.initialLayout = current_layout;
   } else {
     desc.initialLayout = vk::ImageLayout::eUndefined;
   }
   desc.finalLayout = ComputeFinalLayout(is_swapchain, sample_count);
 
-  const bool performs_resolves = StoreActionPerformsResolve(store_action);
+  std::optional<vk::AttachmentDescription> resolve;
+  if (performs_resolves) {
+    resolve = desc;
+    resolve->storeOp = ToVKAttachmentStoreOp(store_action, true);
+    resolve->samples = vk::SampleCountFlagBits::e1;
+    resolve->finalLayout =
+        ComputeFinalLayout(is_swapchain, SampleCount::kCount1);
+    if (is_swapchain && resolve_layout == vk::ImageLayout::eGeneral) {
+      resolve->initialLayout = resolve_layout;
+    }
+  }
   if (index == 0u) {
     color0_ = desc;
-
-    if (performs_resolves) {
-      desc.storeOp = ToVKAttachmentStoreOp(store_action, true);
-      desc.samples = vk::SampleCountFlagBits::e1;
-      desc.finalLayout = ComputeFinalLayout(is_swapchain, SampleCount::kCount1);
-      color0_resolve_ = desc;
-    } else {
-      color0_resolve_ = std::nullopt;
-    }
+    color0_resolve_ = resolve;
   } else {
     colors_[index] = desc;
-    if (performs_resolves) {
-      desc.storeOp = ToVKAttachmentStoreOp(store_action, true);
-      desc.samples = vk::SampleCountFlagBits::e1;
-      desc.finalLayout = ComputeFinalLayout(is_swapchain, SampleCount::kCount1);
-      resolves_[index] = desc;
+    if (resolve) {
+      resolves_[index] = *resolve;
     } else {
       resolves_.erase(index);
     }

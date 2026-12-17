@@ -2,6 +2,8 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <sys/eventfd.h>
+
 #include "flutter/fml/synchronization/waitable_event.h"
 #include "flutter/testing/testing.h"
 #include "impeller/toolkit/android/choreographer.h"
@@ -10,6 +12,22 @@
 #include "impeller/toolkit/android/surface_control.h"
 #include "impeller/toolkit/android/surface_control_swapchain.h"
 #include "impeller/toolkit/android/surface_transaction.h"
+
+namespace impeller::android {
+
+// Record exactly the slot transition used by a successful transaction without
+// requiring SurfaceFlinger to deliver callbacks in a particular order.
+class SurfaceControlSwapchainTestPeer {
+ public:
+  static std::function<void(fml::UniqueFD)> Submit(
+      SurfaceControlSwapchain& swapchain) {
+    auto release = swapchain.MakeReleaseCallback();
+    swapchain.MarkSubmitted();
+    return release;
+  }
+};
+
+}  // namespace impeller::android
 
 namespace impeller::android::testing {
 
@@ -40,6 +58,72 @@ TEST(ToolkitAndroidTest, ReusesUnsubmittedSwapchainImage) {
     EXPECT_FALSE(swapchain.GetReleaseFence().is_valid());
     EXPECT_EQ(swapchain.GetImageCount(), 1);
   }
+}
+
+TEST(ToolkitAndroidTest, DoesNotQueueAnUnsignaledReleaseFenceOnVulkan) {
+  SurfaceControlSwapchain swapchain;
+  ASSERT_EQ(swapchain.Acquire(true), 0);
+  EXPECT_FALSE(SurfaceControlSwapchainTestPeer::Submit(swapchain));
+  ASSERT_EQ(swapchain.Acquire(true), 1);
+  auto release_zero = SurfaceControlSwapchainTestPeer::Submit(swapchain);
+  ASSERT_TRUE(release_zero);
+
+  // eventfd models poll readiness only. The Vulkan importer owns the real
+  // sync FD once it is selected.
+  const int fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+  ASSERT_GE(fd, 0);
+  release_zero(fml::UniqueFD(fd));
+  ASSERT_EQ(swapchain.Acquire(true), 2);
+  auto release_one = SurfaceControlSwapchainTestPeer::Submit(swapchain);
+  ASSERT_TRUE(release_one);
+  release_one(fml::UniqueFD{});
+  ASSERT_EQ(swapchain.Acquire(true), 1);
+  SurfaceControlSwapchainTestPeer::Submit(swapchain);
+
+  ASSERT_EQ(eventfd_write(fd, 1), 0);
+  ASSERT_EQ(swapchain.Acquire(true), 0);
+  EXPECT_EQ(swapchain.GetReleaseFence().get(), fd);
+  EXPECT_EQ(swapchain.Acquire(true), 0);
+  EXPECT_EQ(swapchain.GetImageCount(), 3);
+}
+
+TEST(ToolkitAndroidTest, DelayedCompletionsOnlyReleaseTheirPreviousSlots) {
+  SurfaceControlSwapchain swapchain;
+  std::array<std::function<void(fml::UniqueFD)>,
+             SurfaceControlSwapchain::kMaxImageCount>
+      completions;
+  for (int i = 0; i < SurfaceControlSwapchain::kMaxImageCount; ++i) {
+    ASSERT_EQ(swapchain.Acquire(true), i);
+    completions[i] = SurfaceControlSwapchainTestPeer::Submit(swapchain);
+  }
+  EXPECT_EQ(swapchain.Acquire(true), -1);
+  EXPECT_EQ(swapchain.GetImageCount(), SurfaceControlSwapchain::kMaxImageCount);
+  completions[4](fml::UniqueFD{});
+  EXPECT_EQ(swapchain.Acquire(true), 3);
+  auto old_completion = SurfaceControlSwapchainTestPeer::Submit(swapchain);
+  completions[1](fml::UniqueFD{});
+  EXPECT_EQ(swapchain.Acquire(true), 0);
+
+  // Resize while the previous generation still has completions in flight.
+  swapchain = {};
+  ASSERT_EQ(swapchain.Acquire(true), 0);
+  SurfaceControlSwapchainTestPeer::Submit(swapchain);
+  old_completion(fml::UniqueFD{});
+  completions[2](fml::UniqueFD{});
+  ASSERT_EQ(swapchain.Acquire(true), 1);
+}
+
+TEST(ToolkitAndroidTest, EGLStillReceivesPendingReleaseFence) {
+  SurfaceControlSwapchain swapchain;
+  ASSERT_EQ(swapchain.Acquire(), 0);
+  SurfaceControlSwapchainTestPeer::Submit(swapchain);
+  ASSERT_EQ(swapchain.Acquire(), 1);
+  auto release = SurfaceControlSwapchainTestPeer::Submit(swapchain);
+  const int fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+  ASSERT_GE(fd, 0);
+  release(fml::UniqueFD(fd));
+  EXPECT_EQ(swapchain.Acquire(), 0);
+  EXPECT_EQ(swapchain.GetReleaseFence().get(), fd);
 }
 
 TEST(ToolkitAndroidTest, SwapchainRequiresReleaseFenceSupport) {

@@ -36,8 +36,11 @@ static void StartTestSuite(const impeller::android::NativeWindow& window) {
 // |NativeActivity|
 void GTestActivity::OnNativeWindowCreated(ANativeWindow* window) {
   auto handle = std::make_shared<impeller::android::NativeWindow>(window);
-  background_thread_.GetTaskRunner()->PostTask(
-      [handle]() { StartTestSuite(*handle); });
+  background_thread_.GetTaskRunner()->PostTask([handle]() {
+    test_window_ = handle->GetHandle();
+    StartTestSuite(*handle);
+    test_window_ = nullptr;
+  });
 }
 
 std::unique_ptr<NativeActivity> NativeActivityMain(

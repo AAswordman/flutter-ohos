@@ -5,11 +5,14 @@
 #include <android/hardware_buffer.h>
 #include <memory>
 
+#include "flutter/fml/closure.h"
+#include "flutter/testing/android/native_activity/gtest_activity.h"
 #include "flutter/testing/testing.h"
 #include "gtest/gtest.h"
 #include "impeller/renderer/backend/vulkan/android/ahb_texture_source_vk.h"
 #include "impeller/renderer/backend/vulkan/context_vk.h"
 #include "impeller/renderer/backend/vulkan/surface_context_vk.h"
+#include "impeller/renderer/backend/vulkan/swapchain/ahb/ahb_swapchain_impl_vk.h"
 #include "impeller/renderer/backend/vulkan/texture_vk.h"
 #include "impeller/renderer/command_buffer.h"
 #include "impeller/renderer/render_pass.h"
@@ -20,7 +23,7 @@
 namespace impeller::android::testing {
 
 // Set up context.
-std::shared_ptr<Context> CreateContext() {
+std::shared_ptr<Context> CreateContext(bool enable_surface_control = false) {
   auto vulkan_dylib = fml::NativeLibrary::Create("libvulkan.so");
   auto instance_proc_addr =
       vulkan_dylib->ResolveFunction<PFN_vkGetInstanceProcAddr>(
@@ -36,9 +39,61 @@ std::shared_ptr<Context> CreateContext() {
   settings.shader_libraries_data = {};
   settings.enable_validation = false;
   settings.enable_gpu_tracing = false;
-  settings.enable_surface_control = false;
+  settings.enable_surface_control = enable_surface_control;
+  settings.enable_partial_repaint = enable_surface_control;
 
   return ContextVK::Create(std::move(settings));
+}
+
+TEST(AndroidVulkanTest, AHBRetainsSkippedImageAndSurvivesResize) {
+  auto* window = flutter::GTestActivity::GetTestWindow();
+  if (!window || !SurfaceControlSwapchain::IsAvailableOnPlatform()) {
+    GTEST_SKIP() << "Requires the native activity APK and SurfaceControl.";
+  }
+  auto context = CreateContext(/*enable_surface_control=*/true);
+  ASSERT_TRUE(context);
+  fml::ScopedCleanupClosure shutdown([&] { context->Shutdown(); });
+  if (!ContextVK::Cast(*context).GetShouldEnableSurfaceControlSwapchain()) {
+    GTEST_SKIP() << "External semaphores unavailable.";
+  }
+  auto control = std::make_shared<SurfaceControl>(window, "AHBTest");
+  ASSERT_TRUE(control->IsValid());
+  int transactions = 0;
+  auto create_transaction = [&]() {
+    ++transactions;
+    return SurfaceTransaction();
+  };
+  for (ISize size : {ISize{128, 128}, ISize{96, 160}}) {
+    auto chain = AHBSwapchainImplVK::Create(
+        context, control, create_transaction, size, /*enable_msaa=*/true);
+    ASSERT_TRUE(chain);
+    ASSERT_EQ(chain->GetImagesCount(), 0);
+    const int before = transactions;
+    {
+      auto skipped = chain->AcquireNextDrawable();
+      ASSERT_TRUE(skipped);
+      chain->SetRenderArea(IRect{});
+      ASSERT_TRUE(skipped->Present());
+      EXPECT_EQ(transactions, before);
+    }
+    auto surface = chain->AcquireNextDrawable();
+    ASSERT_TRUE(surface);
+    EXPECT_EQ(chain->GetCurrentImageIndex(), 0);
+    EXPECT_EQ(chain->GetImagesCount(), 1);
+    auto commands = context->CreateCommandBuffer();
+    ASSERT_TRUE(commands);
+    auto pass = commands->CreateRenderPass(surface->GetRenderTarget());
+    ASSERT_TRUE(pass);
+    ASSERT_TRUE(pass->EncodeCommands());
+    chain->AddFinalCommandBuffer(commands);
+    ASSERT_TRUE(surface->Present());
+    EXPECT_EQ(transactions, before + 1);
+    // Destroy the generation with both a queued present and a freshly
+    // acquired (never presented) image. Neither may outlive its GPU resources.
+    auto unsubmitted = chain->AcquireNextDrawable();
+    ASSERT_TRUE(unsubmitted);
+    EXPECT_EQ(chain->GetCurrentImageIndex(), 1);
+  }
 }
 
 TEST(AndroidVulkanTest, CanImportRGBA) {
