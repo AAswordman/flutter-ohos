@@ -99,13 +99,11 @@ bool SurfaceContextVK::SetSwapchain(std::shared_ptr<SwapchainVK> swapchain) {
   }
   FML_LOG(IMPORTANT) << "SurfaceContextVK: swapchain set, images="
                      << swapchain->GetImagesCount();
-  swapchain_changed_ = true;
   swapchain_ = std::move(swapchain);
   return true;
 }
 
 void SurfaceContextVK::ClearSwapchain() {
-  swapchain_changed_ = true;
   swapchain_ = nullptr;
 }
 
@@ -126,6 +124,10 @@ void SurfaceContextVK::MarkFrameEnd() {
   }
   parent_->DisposeThreadLocalCachedResources();
   parent_->GetResourceAllocator()->DebugTraceMemoryStatistics();
+}
+
+bool SurfaceContextVK::GetAndResetChangedFlag() const {
+  return !swapchain_ || swapchain_->TakeImagesChanged();
 }
 
 int SurfaceContextVK::GetCurrentImageIndex() {
@@ -149,7 +151,6 @@ void SurfaceContextVK::SetRenderArea(std::optional<IRect> area) {
 }
 
 void SurfaceContextVK::UpdateSurfaceSize(const ISize& size) const {
-  swapchain_changed_ = true;
   swapchain_->UpdateSurfaceSize(size);
 }
 

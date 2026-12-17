@@ -7,6 +7,7 @@
 #include "impeller/base/validation.h"
 #include "impeller/renderer/backend/vulkan/command_buffer_vk.h"
 #include "impeller/renderer/backend/vulkan/fence_waiter_vk.h"
+#include "impeller/renderer/backend/vulkan/formats_vk.h"
 #include "impeller/renderer/backend/vulkan/queue_vk.h"
 #include "impeller/renderer/backend/vulkan/swapchain/ahb/ahb_formats.h"
 #include "impeller/renderer/backend/vulkan/swapchain/ahb/external_semaphore_vk.h"
@@ -26,7 +27,7 @@ static void TransferOwnership(vk::CommandBuffer commands,
   barrier.subresourceRange =
       vk::ImageSubresourceRange(vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1);
   barrier.oldLayout = texture.GetLayout();
-  barrier.newLayout = vk::ImageLayout::eGeneral;
+  barrier.newLayout = kSwapchainRenderLayout;
   const auto access = vk::AccessFlagBits::eColorAttachmentRead |
                       vk::AccessFlagBits::eColorAttachmentWrite |
                       vk::AccessFlagBits::eInputAttachmentRead;
@@ -236,7 +237,7 @@ bool AHBSwapchainImplVK::AcquireOwnership(
     frame_->ready_cmd_buffer.reset();
     return false;
   }
-  texture->SetLayoutWithoutEncoding(vk::ImageLayout::eGeneral);
+  texture->SetLayoutWithoutEncoding(kSwapchainRenderLayout);
   return true;
 }
 

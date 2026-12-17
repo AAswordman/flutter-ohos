@@ -127,11 +127,7 @@ class SurfaceContextVK : public Context,
 
   bool FlushCommandBuffers() override;
 
-  bool GetAndResetChangedFlag() const {
-    bool ret = swapchain_changed_;
-    swapchain_changed_ = false;
-    return ret;
-  }
+  bool GetAndResetChangedFlag() const;
 
   bool IsPreload() const { return is_preload_; }
 
@@ -150,7 +146,6 @@ class SurfaceContextVK : public Context,
  private:
   std::shared_ptr<ContextVK> parent_;
   std::shared_ptr<SwapchainVK> swapchain_;
-  mutable bool swapchain_changed_ = true;
   bool is_preload_ = false;
 #ifdef FML_OS_OHOS
   ColorSpace target_color_space_ = ColorSpace::kSRGB;

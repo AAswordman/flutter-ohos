@@ -18,6 +18,7 @@
 #include "impeller/core/texture.h"
 #include "impeller/core/vertex_buffer.h"
 #include "impeller/renderer/backend/vulkan/barrier_vk.h"
+#include "impeller/renderer/blit_pass.h"
 #include "impeller/renderer/backend/vulkan/command_buffer_vk.h"
 #include "impeller/renderer/backend/vulkan/context_vk.h"
 #include "impeller/renderer/backend/vulkan/device_buffer_vk.h"
@@ -709,6 +710,29 @@ bool RenderPassVK::BindResource(ShaderStage stage,
 
 bool RenderPassVK::OnEncodeCommands(const Context& context) const {
   command_buffer_->GetCommandBuffer().endRenderPass();
+  if (partial_destination_) {
+    // The resolve may touch pixels outside renderArea. Copy only the valid
+    // region, on the same command buffer, before the image is presented.
+    auto blit = command_buffer_->CreateBlitPass();
+    const auto area = IRect::MakeXYWH(render_area_.GetX(), render_area_.GetY(),
+                                      render_area_.GetWidth(),
+                                      render_area_.GetHeight());
+    if (!blit || !blit->AddCopy(resolve_image_vk_, partial_destination_, area,
+                                area.GetLeftTop()) ||
+        !blit->EncodeCommands()) {
+      return false;
+    }
+    // Also order the scratch image read before its next MSAA resolve.
+    BarrierVK barrier;
+    barrier.cmd_buffer = command_buffer_vk_;
+    barrier.src_stage = vk::PipelineStageFlagBits::eTransfer;
+    barrier.src_access = vk::AccessFlagBits::eTransferWrite;
+    barrier.dst_stage = vk::PipelineStageFlagBits::eColorAttachmentOutput;
+    barrier.dst_access = vk::AccessFlagBits::eColorAttachmentRead |
+                         vk::AccessFlagBits::eColorAttachmentWrite;
+    barrier.new_layout = kSwapchainRenderLayout;
+    return TextureVK::Cast(*partial_destination_).SetLayout(barrier);
+  }
   return true;
 }
 

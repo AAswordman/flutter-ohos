@@ -28,6 +28,8 @@ struct MockCommandBuffer {
       : called_functions_(std::move(called_functions)) {}
   std::shared_ptr<std::vector<std::string>> called_functions_;
   std::vector<VkImageMemoryBarrier> image_memory_barriers_;
+  VkImageCopy copy_ = {};
+  VkRect2D render_area_ = {};
   VkRect2D last_scissor_ = {};
 };
 
@@ -46,7 +48,9 @@ struct MockSwapchainKHR {
   size_t current_image = 0;
 };
 
-struct MockSemaphore {};
+struct MockSemaphore {
+  uint32_t waits = 0;
+};
 
 static ISize currentImageSize = ISize{1, 1};
 
@@ -492,6 +496,24 @@ void vkCmdSetStencilReference(VkCommandBuffer commandBuffer,
   mock_command_buffer->called_functions_->push_back("vkCmdSetStencilReference");
 }
 
+void vkCmdCopyImage(VkCommandBuffer buffer,
+                    VkImage source,
+                    VkImageLayout source_layout,
+                    VkImage destination,
+                    VkImageLayout destination_layout,
+                    uint32_t count,
+                    const VkImageCopy* regions) {
+  if (count == 1u) {
+    reinterpret_cast<MockCommandBuffer*>(buffer)->copy_ = regions[0];
+  }
+}
+
+void vkCmdBeginRenderPass(VkCommandBuffer buffer,
+                          const VkRenderPassBeginInfo* info,
+                          VkSubpassContents contents) {
+  reinterpret_cast<MockCommandBuffer*>(buffer)->render_area_ = info->renderArea;
+}
+
 void vkCmdSetScissor(VkCommandBuffer commandBuffer,
                      uint32_t firstScissor,
                      uint32_t scissorCount,
@@ -555,6 +577,16 @@ VkResult vkQueueSubmit(VkQueue queue,
                        uint32_t submitCount,
                        const VkSubmitInfo* pSubmits,
                        VkFence fence) {
+  for (uint32_t i = 0; i < submitCount; ++i) {
+    const auto& submit = pSubmits[i];
+    for (uint32_t j = 0; j < submit.waitSemaphoreCount; ++j) {
+      reinterpret_cast<MockSemaphore*>(submit.pWaitSemaphores[j])->waits++;
+    }
+  }
+  return VK_SUCCESS;
+}
+
+VkResult vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* info) {
   return VK_SUCCESS;
 }
 
@@ -721,7 +753,8 @@ VkResult vkGetPhysicalDeviceSurfaceCapabilitiesKHR(
       .supportedCompositeAlpha = VkCompositeAlphaFlagBitsKHR::
           VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR,
       .supportedUsageFlags =
-          VkImageUsageFlagBits::VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT};
+          VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT |
+          VK_IMAGE_USAGE_TRANSFER_DST_BIT};
   return VK_SUCCESS;
 }
 
@@ -962,6 +995,10 @@ PFN_vkVoidFunction GetMockVulkanProcAddress(VkInstance instance,
     return reinterpret_cast<PFN_vkVoidFunction>(vkCmdPipelineBarrier);
   } else if (strcmp("vkCmdSetStencilReference", pName) == 0) {
     return reinterpret_cast<PFN_vkVoidFunction>(vkCmdSetStencilReference);
+  } else if (strcmp("vkCmdCopyImage", pName) == 0) {
+    return reinterpret_cast<PFN_vkVoidFunction>(vkCmdCopyImage);
+  } else if (strcmp("vkCmdBeginRenderPass", pName) == 0) {
+    return reinterpret_cast<PFN_vkVoidFunction>(vkCmdBeginRenderPass);
   } else if (strcmp("vkCmdSetScissor", pName) == 0) {
     return reinterpret_cast<PFN_vkVoidFunction>(vkCmdSetScissor);
   } else if (strcmp("vkCmdSetViewport", pName) == 0) {
@@ -1023,6 +1060,8 @@ PFN_vkVoidFunction GetMockVulkanProcAddress(VkInstance instance,
     return reinterpret_cast<PFN_vkVoidFunction>(vkDestroySemaphore);
   } else if (strcmp("vkDestroySurfaceKHR", pName) == 0) {
     return reinterpret_cast<PFN_vkVoidFunction>(vkDestroySurfaceKHR);
+  } else if (strcmp("vkQueuePresentKHR", pName) == 0) {
+    return reinterpret_cast<PFN_vkVoidFunction>(vkQueuePresentKHR);
   } else if (strcmp("vkAcquireNextImageKHR", pName) == 0) {
     return reinterpret_cast<PFN_vkVoidFunction>(vkAcquireNextImageKHR);
   } else if (strcmp("vkCreateFramebuffer", pName) == 0) {
@@ -1095,8 +1134,20 @@ std::shared_ptr<std::vector<std::string>> GetMockVulkanFunctions(
   return mock_device->GetCalledFunctions();
 }
 
+uint32_t GetSemaphoreWaitCount(VkSemaphore semaphore) {
+  return reinterpret_cast<MockSemaphore*>(semaphore)->waits;
+}
+
 void SetSwapchainImageSize(ISize size) {
   currentImageSize = size;
+}
+
+VkImageCopy GetImageCopy(VkCommandBuffer buffer) {
+  return reinterpret_cast<MockCommandBuffer*>(buffer)->copy_;
+}
+
+VkRect2D GetRenderArea(VkCommandBuffer buffer) {
+  return reinterpret_cast<MockCommandBuffer*>(buffer)->render_area_;
 }
 
 VkRect2D GetLastScissor(VkCommandBuffer buffer) {

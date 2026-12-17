@@ -93,6 +93,7 @@ void AHBSwapchainVK::UpdateSurfaceSize(const ISize& size) {
     return;
   }
   impl_ = std::move(impl);
+  MarkImagesChanged();
 }
 
 }  // namespace impeller

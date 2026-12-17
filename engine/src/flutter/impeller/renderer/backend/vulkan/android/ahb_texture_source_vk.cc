@@ -37,7 +37,8 @@ using AHBProperties = vk::StructureChain<
 vk::UniqueImage CreateVKImageWrapperForAndroidHarwareBuffer(
     const vk::Device& device,
     const AHBProperties& ahb_props,
-    const AHardwareBuffer_Desc& ahb_desc) {
+    const AHardwareBuffer_Desc& ahb_desc,
+    bool transfer_dst) {
   const auto& ahb_format =
       ahb_props.get<vk::AndroidHardwareBufferFormatPropertiesANDROID>();
 
@@ -57,6 +58,9 @@ vk::UniqueImage CreateVKImageWrapperForAndroidHarwareBuffer(
   if (ahb_desc.usage & AHARDWAREBUFFER_USAGE_GPU_FRAMEBUFFER) {
     image_usage_flags |= vk::ImageUsageFlagBits::eColorAttachment;
     image_usage_flags |= vk::ImageUsageFlagBits::eInputAttachment;
+    if (transfer_dst) {
+      image_usage_flags |= vk::ImageUsageFlagBits::eTransferDst;
+    }
   }
 
   vk::ImageCreateFlags image_create_flags;
@@ -333,7 +337,9 @@ AHBTextureSourceVK::AHBTextureSourceVK(
 
   // Create an image to refer to our external image.
   auto image =
-      CreateVKImageWrapperForAndroidHarwareBuffer(device, ahb_props, ahb_desc);
+      CreateVKImageWrapperForAndroidHarwareBuffer(
+          device, ahb_props, ahb_desc,
+          context.GetWorkarounds().broken_partial_msaa_resolve);
   if (!image) {
     return;
   }

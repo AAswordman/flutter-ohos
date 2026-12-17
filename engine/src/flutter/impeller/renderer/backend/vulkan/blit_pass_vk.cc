@@ -94,7 +94,9 @@ bool BlitPassVK::OnCopyTextureToTextureCommand(
   dst_barrier.cmd_buffer = cmd_buffer;
   dst_barrier.new_layout = vk::ImageLayout::eTransferDstOptimal;
   dst_barrier.src_access = {};
-  dst_barrier.src_stage = vk::PipelineStageFlagBits::eTopOfPipe;
+  dst_barrier.src_stage = dst.IsSwapchainImage()
+                              ? vk::PipelineStageFlagBits::eColorAttachmentOutput
+                              : vk::PipelineStageFlagBits::eTopOfPipe;
   dst_barrier.dst_access =
       vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eTransferWrite;
   dst_barrier.dst_stage = vk::PipelineStageFlagBits::eFragmentShader |

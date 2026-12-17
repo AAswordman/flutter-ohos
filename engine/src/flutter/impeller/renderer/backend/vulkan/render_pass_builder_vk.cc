@@ -12,7 +12,10 @@ namespace impeller {
 namespace {
 // Compute the final layout for a given image state.
 vk::ImageLayout ComputeFinalLayout(bool is_swapchain, SampleCount count) {
-  if (is_swapchain || count != SampleCount::kCount1) {
+  if (is_swapchain) {
+    return kSwapchainRenderLayout;
+  }
+  if (count != SampleCount::kCount1) {
     return vk::ImageLayout::eGeneral;
   }
   return vk::ImageLayout::eShaderReadOnlyOptimal;
@@ -51,13 +54,12 @@ RenderPassBuilderVK& RenderPassBuilderVK::SetColorAttachment(
   desc.storeOp = ToVKAttachmentStoreOp(store_action, false);
   desc.stencilLoadOp = vk::AttachmentLoadOp::eDontCare;
   desc.stencilStoreOp = vk::AttachmentStoreOp::eDontCare;
-  // AHB swapchain images enter every pass in GENERAL, including the first
-  // full repaint whose render pass is cached for later partial repaints.
-  // UNDEFINED would discard pixels outside renderArea even with a scissor.
+  // CLEAR only applies inside renderArea. An UNDEFINED transition discards
+  // the entire subresource. Preserve the acquired image, not transient MSAA.
   const bool performs_resolves = StoreActionPerformsResolve(store_action);
   if (load_action == LoadAction::kLoad ||
       (is_swapchain && !performs_resolves &&
-       current_layout == vk::ImageLayout::eGeneral)) {
+       current_layout == kSwapchainRenderLayout)) {
     desc.initialLayout = current_layout;
   } else {
     desc.initialLayout = vk::ImageLayout::eUndefined;
@@ -71,7 +73,7 @@ RenderPassBuilderVK& RenderPassBuilderVK::SetColorAttachment(
     resolve->samples = vk::SampleCountFlagBits::e1;
     resolve->finalLayout =
         ComputeFinalLayout(is_swapchain, SampleCount::kCount1);
-    if (is_swapchain && resolve_layout == vk::ImageLayout::eGeneral) {
+    if (is_swapchain && resolve_layout == kSwapchainRenderLayout) {
       resolve->initialLayout = resolve_layout;
     }
   }

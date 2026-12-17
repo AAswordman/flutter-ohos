@@ -232,6 +232,14 @@ const auto format = ChooseSurfaceFormat(
   // input attachments.
   swapchain_info.imageUsage = vk::ImageUsageFlagBits::eColorAttachment |
                               vk::ImageUsageFlagBits::eInputAttachment;
+  if (enable_msaa && vk_context.GetWorkarounds().broken_partial_msaa_resolve) {
+    if (surface_caps.supportedUsageFlags & vk::ImageUsageFlagBits::eTransferDst) {
+      swapchain_info.imageUsage |= vk::ImageUsageFlagBits::eTransferDst;
+    } else {
+      // Without a bounded transfer only a single-sample target is safe.
+      enable_msaa = false;
+    }
+  }
   swapchain_info.preTransform = vk::SurfaceTransformFlagBitsKHR::eIdentity;
   swapchain_info.compositeAlpha = composite.value();
   // If we set the clipped value to true, Vulkan expects we will never read back
@@ -461,50 +469,36 @@ KHRSwapchainImplVK::AcquireResult KHRSwapchainImplVK::AcquireNextDrawable() {
   auto image = images_[index % images_.size()];
   current_image_index_ = index % images_.size();
 
-  /// The GPU's write operations to the image must wait for the
-  /// sync->render_ready semaphore (i.e., wait for the GPU or hardware composer
-  /// to complete reading the image);
-  /// otherwise, screen tearing or other visual artifacts may occur.
-  /// However, the current function does not provide the render_ready semaphore
-  /// upon return, meaning subsequent write operations to the image will not
-  /// wait for the semaphore to signal, potentially leading to visual anomalies.
-
-  /// To address this issue, a write barrier is added here for the image,
-  /// along with a wait for the corresponding semaphore,
-  /// ensuring correct rendering.
-  /// Note: vkWaitSemaphores might not function correctly when the semaphore is
-  /// imported from a sync FD.
+  // Consume the binary acquire semaphore once, before any intermediate
+  // submission can touch this image. Chain the layout transition to the
+  // semaphore wait at COLOR_ATTACHMENT_OUTPUT (Vulkan WSI acquire pattern).
   sync->ready_cmd_buffer = context.CreateCommandBuffer();
-  if (sync->ready_cmd_buffer) {
-    auto vk_cmd_buffer =
-        CommandBufferVK::Cast(*sync->ready_cmd_buffer).GetCommandBuffer();
-    BarrierVK barrier;
-    barrier.new_layout = vk::ImageLayout::eColorAttachmentOptimal;
-    barrier.cmd_buffer = vk_cmd_buffer;
-    barrier.src_access = {};
-    barrier.src_stage = vk::PipelineStageFlagBits::eTopOfPipe;
-    barrier.dst_access = vk::AccessFlagBits::eColorAttachmentWrite;
-    barrier.dst_stage = vk::PipelineStageFlagBits::eColorAttachmentOutput;
-    image->SetLayout(barrier);
+  if (!sync->ready_cmd_buffer) {
+    return AcquireResult{};
+  }
+  auto& command = CommandBufferVK::Cast(*sync->ready_cmd_buffer);
+  vk::PipelineStageFlags wait_stage =
+      vk::PipelineStageFlagBits::eColorAttachmentOutput;
+  BarrierVK barrier;
+  barrier.cmd_buffer = command.GetCommandBuffer();
+  barrier.new_layout = kSwapchainRenderLayout;
+  barrier.src_stage = wait_stage;
+  barrier.dst_stage = wait_stage;
+  barrier.dst_access = vk::AccessFlagBits::eColorAttachmentRead |
+                       vk::AccessFlagBits::eColorAttachmentWrite;
+  if (!image->SetLayout(barrier).ok() || !command.EndCommandBuffer()) {
+    VALIDATION_LOG << "Could not encode swapchain acquire barrier.";
+    return AcquireResult{};
+  }
 
-    auto end_ret = vk_cmd_buffer.end();
-    if (end_ret == vk::Result::eSuccess) {
-      vk::SubmitInfo submit_info;
-      vk::PipelineStageFlags wait_stage =
-          vk::PipelineStageFlagBits::eColorAttachmentOutput;
-      submit_info.setWaitDstStageMask(wait_stage);
-      submit_info.setWaitSemaphores(*sync->render_ready);
-      submit_info.setCommandBuffers(vk_cmd_buffer);
-      auto result = context.GetGraphicsQueue()->Submit(submit_info, nullptr);
-      if (result != vk::Result::eSuccess) {
-        VALIDATION_LOG << "Submit Swapchain Image Write Barrier Failed: "
-                       << vk::to_string(result);
-      }
-    } else {
-      VALIDATION_LOG << "Command Buffer End Failed: " << vk::to_string(end_ret);
-    }
-  } else {
-    VALIDATION_LOG << "Create Command Buffer Failed";
+  vk::SubmitInfo submit_info;
+  submit_info.setWaitDstStageMask(wait_stage);
+  submit_info.setWaitSemaphores(*sync->render_ready);
+  submit_info.setCommandBuffers(barrier.cmd_buffer);
+  auto result = context.GetGraphicsQueue()->Submit(submit_info, nullptr);
+  if (result != vk::Result::eSuccess) {
+    VALIDATION_LOG << "Swapchain acquire failed: " << vk::to_string(result);
+    return AcquireResult{};
   }
 
   uint32_t image_index = index;
@@ -555,7 +549,7 @@ bool KHRSwapchainImplVK::Present(
   context.GetGPUTracer()->MarkFrameEnd();
 
   //----------------------------------------------------------------------------
-  /// Transition the image to color-attachment-optimal.
+  /// Transition the image for presentation.
   ///
   if (!sync->has_onscreen) {
     sync->final_cmd_buffer = context.CreateCommandBuffer();
@@ -590,16 +584,12 @@ bool KHRSwapchainImplVK::Present(
   ///
   {
     vk::SubmitInfo submit_info;
-    vk::PipelineStageFlags wait_stage =
-        vk::PipelineStageFlagBits::eColorAttachmentOutput;
-    submit_info.setWaitDstStageMask(wait_stage);
-    submit_info.setWaitSemaphores(*sync->render_ready);
     submit_info.setSignalSemaphores(*present_semaphores_[index]);
     submit_info.setCommandBuffers(vk_final_cmd_buffer);
     auto result =
         context.GetGraphicsQueue()->Submit(submit_info, *sync->acquire);
     if (result != vk::Result::eSuccess) {
-      VALIDATION_LOG << "Could not wait on render semaphore: "
+      VALIDATION_LOG << "Could not submit swapchain image: "
                      << vk::to_string(result);
       return false;
     }
@@ -634,12 +624,9 @@ bool KHRSwapchainImplVK::Present(
 
   switch (result) {
     case vk::Result::eErrorOutOfDateKHR:
-      // Caller will recreate the impl on acquisition, not submission.
-      [[fallthrough]];
     case vk::Result::eErrorSurfaceLostKHR:
-      // Vulkan guarantees that the set of queue operations will still
-      // complete successfully.
-      [[fallthrough]];
+      // No frame reached the display. Do not advance damage history.
+      return false;
     case vk::Result::eSuboptimalKHR:
       // Even though we're handling rotation changes via polling, we
       // still need to handle the case where the swapchain signals that
@@ -650,7 +637,7 @@ bool KHRSwapchainImplVK::Present(
       break;
     default:
       VALIDATION_LOG << "Could not present queue: " << vk::to_string(result);
-      break;
+      return false;
   }
 
   return true;

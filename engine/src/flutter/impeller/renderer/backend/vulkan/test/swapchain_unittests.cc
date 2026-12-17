@@ -5,6 +5,7 @@
 #include "flutter/testing/testing.h"  // IWYU pragma: keep
 #include "gtest/gtest.h"
 #include "impeller/core/formats.h"
+#include "impeller/renderer/backend/vulkan/command_buffer_vk.h"
 #include "impeller/renderer/backend/vulkan/swapchain/khr/khr_swapchain_impl_vk.h"
 #include "impeller/renderer/backend/vulkan/swapchain/khr/khr_swapchain_vk.h"
 #include "impeller/renderer/backend/vulkan/test/mock_vulkan.h"
@@ -56,6 +57,101 @@ TEST(SwapchainTest, CanCreateSwapchain) {
   EXPECT_TRUE(swapchain->IsValid());
 }
 
+TEST(SwapchainTest, AcquirePreservesLayoutAndConsumesSemaphoreOnce) {
+  for (bool msaa : {false, true}) {
+    VkSemaphore ready = VK_NULL_HANDLE;
+    auto context =
+        MockVulkanContextBuilder()
+            .SetAcquireNextImageCallback(
+                [&](VkDevice, VkSwapchainKHR, uint64_t, VkSemaphore semaphore,
+                    VkFence, uint32_t* index) -> VkResult {
+                  ready = semaphore;
+                  *index = 0;
+                  return VK_SUCCESS;
+                })
+            .Build();
+    SetSwapchainImageSize(ISize{128, 128});
+    auto chain = KHRSwapchainVK::Create(context, CreateSurface(*context),
+                                        ISize{128, 128}, msaa);
+    for (int frame = 0; frame < 2; ++frame) {
+      auto surface = chain->AcquireNextDrawable();
+      ASSERT_TRUE(surface);
+      ASSERT_NE(ready, VK_NULL_HANDLE);
+      EXPECT_EQ(GetSemaphoreWaitCount(ready), 1u);
+      auto target = surface->GetRenderTarget();
+      auto& image = TextureVK::Cast(*target.GetRenderTargetTexture());
+      EXPECT_EQ(image.GetLayout(), vk::ImageLayout::eGeneral);
+      if (frame == 1) {
+        target.SetRenderArea(IRect::MakeLTRB(32, 32, 64, 64));
+      }
+      auto commands = context->CreateCommandBuffer();
+      auto pass = commands->CreateRenderPass(target);
+      ASSERT_TRUE(pass);
+      const auto area =
+          GetRenderArea(CommandBufferVK::Cast(*commands).GetCommandBuffer());
+      EXPECT_EQ(area.offset.x, frame == 0 ? 0 : 32);
+      EXPECT_EQ(area.offset.y, frame == 0 ? 0 : 32);
+      EXPECT_EQ(area.extent.width, frame == 0 ? 128u : 32u);
+      EXPECT_EQ(area.extent.height, frame == 0 ? 128u : 32u);
+      ASSERT_TRUE(pass->EncodeCommands());
+      chain->AddFinalCommandBuffer(commands);
+      ASSERT_TRUE(surface->Present());
+      EXPECT_EQ(GetSemaphoreWaitCount(ready), 1u);
+      EXPECT_EQ(image.GetLayout(), vk::ImageLayout::ePresentSrcKHR);
+    }
+  }
+}
+
+TEST(SwapchainTest, PartialMSAAResolveCopiesOnlyDamagedPixelsOnAdreno) {
+  auto context =
+      MockVulkanContextBuilder()
+          .SetPhysicalPropertiesCallback(
+              [](VkPhysicalDevice, VkPhysicalDeviceProperties* props) {
+                props->vendorID = 0x5143;
+                props->deviceType = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+                constexpr std::string_view name = "Adreno (TM) 650";
+                name.copy(props->deviceName, name.size());
+              })
+          .Build();
+  SetSwapchainImageSize(ISize{128, 128});
+  auto chain = KHRSwapchainVK::Create(context, CreateSurface(*context),
+                                      ISize{128, 128}, /*enable_msaa=*/true);
+  std::shared_ptr<Texture> scratch;
+  for (int frame = 0; frame < 3; frame++) {
+    auto surface = chain->AcquireNextDrawable();
+    ASSERT_TRUE(surface);
+    auto target = surface->GetRenderTarget();
+    ASSERT_TRUE(target.GetColorAttachment(0).resolve_texture);
+    if (frame > 0) {
+      target.SetRenderArea(IRect::MakeXYWH(32, 64, 64, 32));
+    }
+    auto commands = context->CreateCommandBuffer();
+    auto pass = commands->CreateRenderPass(target);
+    ASSERT_TRUE(pass);
+    ASSERT_TRUE(pass->EncodeCommands());
+    auto copy = GetImageCopy(CommandBufferVK::Cast(*commands).GetCommandBuffer());
+    auto resolved = pass->GetRenderTarget().GetRenderTargetTexture();
+    if (frame == 0) {
+      EXPECT_EQ(copy.extent.width, 0u);
+      EXPECT_EQ(resolved, target.GetRenderTargetTexture());
+    } else {
+      EXPECT_NE(resolved, target.GetRenderTargetTexture());
+      if (scratch) {
+        EXPECT_EQ(resolved, scratch);
+      }
+      scratch = resolved;
+      EXPECT_EQ(copy.srcOffset.x, 32);
+      EXPECT_EQ(copy.srcOffset.y, 64);
+      EXPECT_EQ(copy.dstOffset.x, 32);
+      EXPECT_EQ(copy.dstOffset.y, 64);
+      EXPECT_EQ(copy.extent.width, 64u);
+      EXPECT_EQ(copy.extent.height, 32u);
+    }
+    chain->AddFinalCommandBuffer(commands);
+    ASSERT_TRUE(surface->Present());
+  }
+}
+
 TEST(SwapchainTest, RecreateSwapchainWhenSizeChanges) {
   auto const context = MockVulkanContextBuilder().Build();
 
@@ -67,6 +163,8 @@ TEST(SwapchainTest, RecreateSwapchainWhenSizeChanges) {
   auto image = swapchain->AcquireNextDrawable();
   auto expected_size = ISize{1, 1};
   EXPECT_EQ(image->GetSize(), expected_size);
+  EXPECT_TRUE(swapchain->TakeImagesChanged());
+  EXPECT_FALSE(swapchain->TakeImagesChanged());
 
   SetSwapchainImageSize(ISize{100, 100});
   swapchain->UpdateSurfaceSize(ISize{100, 100});
@@ -74,6 +172,8 @@ TEST(SwapchainTest, RecreateSwapchainWhenSizeChanges) {
   auto image_b = swapchain->AcquireNextDrawable();
   expected_size = ISize{100, 100};
   EXPECT_EQ(image_b->GetSize(), expected_size);
+  EXPECT_TRUE(swapchain->TakeImagesChanged());
+  EXPECT_FALSE(swapchain->TakeImagesChanged());
 }
 
 TEST(SwapchainTest, CachesRenderPassOnSwapchainImage) {

@@ -14,6 +14,7 @@ WorkaroundsVK GetWorkaroundsFromDriverInfo(DriverInfoVK& driver_info) {
   const auto& powervr_gpu = driver_info.GetPowerVRGPUInfo();
 
   if (adreno_gpu.has_value()) {
+    workarounds.broken_partial_msaa_resolve = true;
     workarounds.slow_primitive_restart_performance = true;
     workarounds.broken_mipmap_generation = true;
 

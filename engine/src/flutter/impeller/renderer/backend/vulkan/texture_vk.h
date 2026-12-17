@@ -46,6 +46,9 @@ class TextureVK final : public Texture, public BackendCast<TextureVK, Texture> {
 
   bool IsSwapchainImage() const;
 
+  // Shared by all swapchain slots using this transient MSAA attachment.
+  std::shared_ptr<Texture> GetPartialResolveTexture();
+
   std::shared_ptr<SamplerVK> GetImmutableSamplerVariant(
       const SamplerVK& sampler) const;
 
@@ -67,6 +70,7 @@ class TextureVK final : public Texture, public BackendCast<TextureVK, Texture> {
 
  private:
   std::weak_ptr<Context> context_;
+  std::shared_ptr<Texture> partial_resolve_;
   std::shared_ptr<TextureSourceVK> source_;
   bool has_validation_layers_ = false;
 

@@ -149,8 +149,14 @@ class MockVulkanContextBuilder {
 /// @brief Override the image size returned by all swapchain images.
 void SetSwapchainImageSize(ISize size);
 
+uint32_t GetSemaphoreWaitCount(VkSemaphore semaphore);
+
 std::vector<VkImageMemoryBarrier>& GetImageMemoryBarriers(
     VkCommandBuffer buffer);
+
+VkImageCopy GetImageCopy(VkCommandBuffer buffer);
+
+VkRect2D GetRenderArea(VkCommandBuffer buffer);
 
 VkRect2D GetLastScissor(VkCommandBuffer buffer);
 

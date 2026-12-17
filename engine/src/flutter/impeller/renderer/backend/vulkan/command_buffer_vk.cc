@@ -58,6 +58,23 @@ std::shared_ptr<RenderPass> CommandBufferVK::OnCreateRenderPass(
   if (!context) {
     return nullptr;
   }
+  std::shared_ptr<Texture> destination;
+  const auto area = target.GetRenderArea();
+  if (area && !area->IsEmpty() &&
+      !area->Contains(IRect::MakeSize(target.GetRenderTargetSize())) &&
+      ContextVK::Cast(*context).GetWorkarounds().broken_partial_msaa_resolve) {
+    auto color = target.GetColorAttachment(0);
+    if (color.resolve_texture &&
+        TextureVK::Cast(*color.resolve_texture).IsSwapchainImage()) {
+      destination = std::move(color.resolve_texture);
+      color.resolve_texture =
+          TextureVK::Cast(*color.texture).GetPartialResolveTexture();
+      if (!color.resolve_texture) {
+        return nullptr;
+      }
+      target.SetColorAttachment(color, 0);
+    }
+  }
   auto pass =
       std::shared_ptr<RenderPassVK>(new RenderPassVK(context,            //
                                                      target,             //
@@ -66,6 +83,7 @@ std::shared_ptr<RenderPass> CommandBufferVK::OnCreateRenderPass(
   if (!pass->IsValid()) {
     return nullptr;
   }
+  pass->partial_destination_ = std::move(destination);
   return pass;
 }
 

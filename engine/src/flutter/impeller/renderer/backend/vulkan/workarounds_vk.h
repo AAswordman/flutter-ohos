@@ -11,6 +11,10 @@ namespace impeller {
 
 /// A non-exhaustive set of driver specific workarounds.
 struct WorkaroundsVK {
+  // Adreno can resolve the entire transient MSAA image even when the render
+  // area is smaller. Never let that overwrite a retained swapchain image.
+  bool broken_partial_msaa_resolve = false;
+
   // Adreno GPUs exhibit terrible performance when primitive
   // restart is used. This was confirmed up to Adreno 640 (Pixel 4).
   // Because this feature is fairly marginal, we disable it for _all_

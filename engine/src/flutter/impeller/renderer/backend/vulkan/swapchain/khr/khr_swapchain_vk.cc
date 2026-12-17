@@ -104,6 +104,7 @@ std::unique_ptr<Surface> KHRSwapchainVK::AcquireNextDrawable(
     return nullptr;
   }
   impl_ = std::move(new_impl);
+  MarkImagesChanged();
 
   //----------------------------------------------------------------------------
   /// We managed to recreate the swapchain in the new configuration. Try again.

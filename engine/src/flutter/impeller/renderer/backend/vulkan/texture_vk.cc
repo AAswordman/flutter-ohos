@@ -215,6 +215,22 @@ bool TextureVK::IsSwapchainImage() const {
   return source_->IsSwapchainImage();
 }
 
+std::shared_ptr<Texture> TextureVK::GetPartialResolveTexture() {
+  if (!partial_resolve_) {
+    auto context = context_.lock();
+    if (!context) {
+      return nullptr;
+    }
+    TextureDescriptor desc;
+    desc.format = GetTextureDescriptor().format;
+    desc.size = GetSize();
+    desc.storage_mode = StorageMode::kDevicePrivate;
+    desc.usage = TextureUsage::kRenderTarget;
+    partial_resolve_ = context->GetResourceAllocator()->CreateTexture(desc);
+  }
+  return partial_resolve_;
+}
+
 std::shared_ptr<SamplerVK> TextureVK::GetImmutableSamplerVariant(
     const SamplerVK& sampler) const {
   if (!source_) {

@@ -17,6 +17,11 @@
 
 namespace impeller {
 
+// Both swapchains transition the acquired image before exposing it to Impeller.
+// Keep this layout stable across full and partial frames: the render pass is
+// cached per image and may have been created on the first (full) frame.
+constexpr auto kSwapchainRenderLayout = vk::ImageLayout::eGeneral;
+
 constexpr std::optional<PixelFormat> VkFormatToImpellerFormat(
     vk::Format format) {
   switch (format) {

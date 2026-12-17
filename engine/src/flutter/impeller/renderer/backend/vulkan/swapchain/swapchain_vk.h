@@ -6,6 +6,7 @@
 #define FLUTTER_IMPELLER_RENDERER_BACKEND_VULKAN_SWAPCHAIN_SWAPCHAIN_VK_H_
 
 #include <memory>
+#include <utility>
 
 #include "flutter/fml/build_config.h"
 #include "impeller/geometry/size.h"
@@ -72,8 +73,17 @@ class SwapchainVK {
 
   virtual void SetRenderArea(std::optional<IRect> area) = 0;
 
+  // A recreated swapchain can reuse all the same indices at the same size.
+  // The old contents (and hence per-image damage history) no longer exist.
+  bool TakeImagesChanged() { return std::exchange(images_changed_, false); }
+
  protected:
   SwapchainVK();
+
+  void MarkImagesChanged() { images_changed_ = true; }
+
+ private:
+  bool images_changed_ = true;
 };
 
 }  // namespace impeller

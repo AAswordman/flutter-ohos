@@ -35,6 +35,7 @@ class RenderPassVK final : public RenderPass {
   IRect32 render_area_;
   std::shared_ptr<Texture> color_image_vk_;
   std::shared_ptr<Texture> resolve_image_vk_;
+  std::shared_ptr<Texture> partial_destination_;
   uint32_t current_stencil_ = 0;
 
   // Per-command state.
