@@ -5,7 +5,6 @@
 #include "impeller/core/host_buffer.h"
 
 #include <cstring>
-#include <tuple>
 
 #include "impeller/base/validation.h"
 #include "impeller/core/allocator.h"
@@ -32,13 +31,10 @@ HostBuffer::HostBuffer(const std::shared_ptr<Allocator>& allocator,
     : allocator_(allocator),
       idle_waiter_(idle_waiter),
       minimum_uniform_alignment_(minimum_uniform_alignment) {
-  DeviceBufferDescriptor desc;
-  desc.size = kAllocatorBlockSize;
-  desc.storage_mode = StorageMode::kHostVisible;
   for (auto i = 0u; i < kHostBufferArenaSize; i++) {
-    std::shared_ptr<DeviceBuffer> device_buffer = allocator->CreateBuffer(desc);
+    auto device_buffer = AllocateBlock(kAllocatorBlockSize);
     FML_CHECK(device_buffer) << "Failed to allocate device buffer.";
-    device_buffers_[i].push_back(device_buffer);
+    device_buffers_[i].push_back(std::move(device_buffer));
   }
 }
 
@@ -48,46 +44,50 @@ HostBuffer::~HostBuffer() {
     // used while we are deleting the HostBuffer.
     idle_waiter_->WaitIdle();
   }
-};
+}
+
+std::shared_ptr<DeviceBuffer> HostBuffer::AllocateBlock(size_t size) const {
+  DeviceBufferDescriptor desc;
+  desc.size = size;
+  desc.storage_mode = StorageMode::kHostVisible;
+  return allocator_->CreateBuffer(desc);
+}
 
 BufferView HostBuffer::Emplace(const void* buffer,
                                size_t length,
                                size_t align) {
-  auto [range, device_buffer, raw_device_buffer] =
-      EmplaceInternal(buffer, length, align);
-  if (device_buffer) {
-    return BufferView(std::move(device_buffer), range);
-  } else if (raw_device_buffer) {
-    return BufferView(raw_device_buffer, range);
-  } else {
-    return {};
+  // Keep one-off uploads on the backend's copy path.
+  if (length > kAllocatorBlockSize) {
+    auto allocation = AllocateBlock(length);
+    const auto* bytes = static_cast<const uint8_t*>(buffer);
+    if (!allocation ||
+        (bytes && !allocation->CopyHostBuffer(bytes, Range{0, length}))) {
+      return {};
+    }
+    return BufferView(std::move(allocation), Range{0, length});
   }
-}
 
-BufferView HostBuffer::Emplace(const void* buffer, size_t length) {
-  auto [range, device_buffer, raw_device_buffer] =
-      EmplaceInternal(buffer, length);
-  if (device_buffer) {
-    return BufferView(std::move(device_buffer), range);
-  } else if (raw_device_buffer) {
-    return BufferView(raw_device_buffer, range);
-  } else {
-    return {};
+  auto view = Reserve(length, align);
+  if (view && buffer) {
+    ::memmove(view.GetBuffer()->OnGetContents() + view.GetRange().offset,
+              buffer, length);
+    view.GetBuffer()->Flush(view.GetRange());
   }
+  return view;
 }
 
 BufferView HostBuffer::Emplace(size_t length,
                                size_t align,
                                const EmplaceProc& cb) {
-  auto [range, device_buffer, raw_device_buffer] =
-      EmplaceInternal(length, align, cb);
-  if (device_buffer) {
-    return BufferView(std::move(device_buffer), range);
-  } else if (raw_device_buffer) {
-    return BufferView(raw_device_buffer, range);
-  } else {
+  if (!cb) {
     return {};
   }
+  auto view = Reserve(length, align);
+  if (view) {
+    cb(view.GetBuffer()->OnGetContents() + view.GetRange().offset);
+    view.GetBuffer()->Flush(view.GetRange());
+  }
+  return view;
 }
 
 HostBuffer::TestStateQuery HostBuffer::GetStateForTest() {
@@ -98,132 +98,42 @@ HostBuffer::TestStateQuery HostBuffer::GetStateForTest() {
   };
 }
 
-bool HostBuffer::MaybeCreateNewBuffer() {
-  current_buffer_++;
-  if (current_buffer_ >= device_buffers_[frame_index_].size()) {
-    DeviceBufferDescriptor desc;
-    desc.size = kAllocatorBlockSize;
-    desc.storage_mode = StorageMode::kHostVisible;
-    std::shared_ptr<DeviceBuffer> buffer = allocator_->CreateBuffer(desc);
-    if (!buffer) {
-      VALIDATION_LOG << "Failed to allocate host buffer of size " << desc.size;
-      return false;
-    }
-    device_buffers_[frame_index_].push_back(std::move(buffer));
-  }
-  offset_ = 0;
-  return true;
-}
-
-std::tuple<Range, std::shared_ptr<DeviceBuffer>, DeviceBuffer*>
-HostBuffer::EmplaceInternal(size_t length,
-                            size_t align,
-                            const EmplaceProc& cb) {
-  if (!cb) {
-    return {};
-  }
-
-  // If the requested allocation is bigger than the block size, create a one-off
-  // device buffer and write to that.
+BufferView HostBuffer::Reserve(size_t length, size_t align) {
   if (length > kAllocatorBlockSize) {
-    DeviceBufferDescriptor desc;
-    desc.size = length;
-    desc.storage_mode = StorageMode::kHostVisible;
-    std::shared_ptr<DeviceBuffer> device_buffer =
-        allocator_->CreateBuffer(desc);
-    if (!device_buffer) {
+    auto allocation = AllocateBlock(length);
+    if (!allocation) {
       return {};
     }
-    if (cb) {
-      cb(device_buffer->OnGetContents());
-      device_buffer->Flush(Range{0, length});
-    }
-    return std::make_tuple(Range{0, length}, std::move(device_buffer), nullptr);
+    return BufferView(std::move(allocation), Range{0, length});
   }
 
-  size_t padding = 0;
-  if (align > 0 && offset_ % align) {
-    padding = align - (offset_ % align);
-  }
-  if (offset_ + padding + length > kAllocatorBlockSize) {
-    if (!MaybeCreateNewBuffer()) {
+  auto& blocks = device_buffers_[frame_index_];
+  const size_t remainder = align == 0 ? 0 : offset_ % align;
+  const size_t padding = remainder == 0 ? 0 : align - remainder;
+  const size_t available = kAllocatorBlockSize - offset_;
+  const bool advance = padding > available || length > available - padding;
+  const size_t index = current_buffer_ + (advance ? 1u : 0u);
+  const size_t start = advance ? 0u : offset_ + padding;
+
+  // Only check ownership when entering a block. Views from this frame may
+  // share it, but a previous submission can still be reading it after wrap.
+  // Vulkan retains owning views in TrackedObjectsVK until its fence signals.
+  if (index == blocks.size() || (start == 0 && blocks[index].use_count() > 1)) {
+    auto block = AllocateBlock(kAllocatorBlockSize);
+    if (!block) {
+      VALIDATION_LOG << "Failed to allocate host buffer of size "
+                     << kAllocatorBlockSize;
       return {};
     }
-  } else {
-    offset_ += padding;
-  }
-
-  const std::shared_ptr<DeviceBuffer>& current_buffer = GetCurrentBuffer();
-  auto contents = current_buffer->OnGetContents();
-  cb(contents + offset_);
-  Range output_range(offset_, length);
-  current_buffer->Flush(output_range);
-
-  offset_ += length;
-  return std::make_tuple(output_range, nullptr, current_buffer.get());
-}
-
-std::tuple<Range, std::shared_ptr<DeviceBuffer>, DeviceBuffer*>
-HostBuffer::EmplaceInternal(const void* buffer, size_t length) {
-  // If the requested allocation is bigger than the block size, create a one-off
-  // device buffer and write to that.
-  if (length > kAllocatorBlockSize) {
-    DeviceBufferDescriptor desc;
-    desc.size = length;
-    desc.storage_mode = StorageMode::kHostVisible;
-    std::shared_ptr<DeviceBuffer> device_buffer =
-        allocator_->CreateBuffer(desc);
-    if (!device_buffer) {
-      return {};
-    }
-    if (buffer) {
-      if (!device_buffer->CopyHostBuffer(static_cast<const uint8_t*>(buffer),
-                                         Range{0, length})) {
-        return {};
-      }
-    }
-    return std::make_tuple(Range{0, length}, std::move(device_buffer), nullptr);
-  }
-
-  auto old_length = GetLength();
-  if (old_length + length > kAllocatorBlockSize) {
-    if (!MaybeCreateNewBuffer()) {
-      return {};
+    if (index == blocks.size()) {
+      blocks.push_back(std::move(block));
+    } else {
+      blocks[index] = std::move(block);
     }
   }
-  old_length = GetLength();
-
-  const std::shared_ptr<DeviceBuffer>& current_buffer = GetCurrentBuffer();
-  auto contents = current_buffer->OnGetContents();
-  if (buffer) {
-    ::memmove(contents + old_length, buffer, length);
-    current_buffer->Flush(Range{old_length, length});
-  }
-  offset_ += length;
-  return std::make_tuple(Range{old_length, length}, nullptr,
-                         current_buffer.get());
-}
-
-std::tuple<Range, std::shared_ptr<DeviceBuffer>, DeviceBuffer*>
-HostBuffer::EmplaceInternal(const void* buffer, size_t length, size_t align) {
-  if (align == 0 || (GetLength() % align) == 0) {
-    return EmplaceInternal(buffer, length);
-  }
-
-  {
-    auto padding = align - (GetLength() % align);
-    if (offset_ + padding < kAllocatorBlockSize) {
-      offset_ += padding;
-    } else if (!MaybeCreateNewBuffer()) {
-      return {};
-    }
-  }
-
-  return EmplaceInternal(buffer, length);
-}
-
-const std::shared_ptr<DeviceBuffer>& HostBuffer::GetCurrentBuffer() const {
-  return device_buffers_[frame_index_][current_buffer_];
+  current_buffer_ = index;
+  offset_ = start + length;
+  return BufferView(blocks[index], Range{start, length});
 }
 
 void HostBuffer::Reset() {

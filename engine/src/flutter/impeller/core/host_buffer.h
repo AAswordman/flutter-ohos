@@ -10,13 +10,14 @@
 #include <functional>
 #include <memory>
 #include <type_traits>
+#include <vector>
 
 #include "impeller/core/allocator.h"
 #include "impeller/core/buffer_view.h"
 
 namespace impeller {
 
-/// Approximately the same size as the max frames in flight.
+/// Number of frames of allocation history to cache. GPU work may outlive it.
 static const constexpr size_t kHostBufferArenaSize = 4u;
 
 /// The host buffer class manages one more 1024 Kb blocks of device buffer
@@ -136,26 +137,10 @@ class HostBuffer {
   TestStateQuery GetStateForTest();
 
  private:
-  [[nodiscard]] std::tuple<Range, std::shared_ptr<DeviceBuffer>, DeviceBuffer*>
-  EmplaceInternal(const void* buffer, size_t length);
+  [[nodiscard]] std::shared_ptr<DeviceBuffer> AllocateBlock(size_t size) const;
 
-  std::tuple<Range, std::shared_ptr<DeviceBuffer>, DeviceBuffer*>
-  EmplaceInternal(size_t length, size_t align, const EmplaceProc& cb);
-
-  std::tuple<Range, std::shared_ptr<DeviceBuffer>, DeviceBuffer*>
-  EmplaceInternal(const void* buffer, size_t length, size_t align);
-
-  size_t GetLength() const { return offset_; }
-
-  /// Attempt to create a new internal buffer if the existing capacity is not
-  /// sufficient.
-  ///
-  /// A false return value indicates an unrecoverable allocation failure.
-  [[nodiscard]] bool MaybeCreateNewBuffer();
-
-  const std::shared_ptr<DeviceBuffer>& GetCurrentBuffer() const;
-
-  [[nodiscard]] BufferView Emplace(const void* buffer, size_t length);
+  /// Reserves a writable range and retains its backing block for the caller.
+  [[nodiscard]] BufferView Reserve(size_t length, size_t align);
 
   explicit HostBuffer(const std::shared_ptr<Allocator>& allocator,
                       const std::shared_ptr<const IdleWaiter>& idle_waiter,

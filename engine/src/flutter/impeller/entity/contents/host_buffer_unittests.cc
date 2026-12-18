@@ -4,11 +4,13 @@
 
 #include <limits>
 #include <utility>
+#include <vector>
 
 #include "flutter/testing/testing.h"
 #include "gmock/gmock.h"
 #include "impeller/base/validation.h"
 #include "impeller/core/allocator.h"
+#include "impeller/core/device_buffer.h"
 #include "impeller/core/host_buffer.h"
 #include "impeller/core/idle_waiter.h"
 #include "impeller/entity/entity_playground.h"
@@ -175,6 +177,55 @@ TEST_P(HostBufferTest, UnusedBuffersAreDiscardedWhenResetting) {
   EXPECT_EQ(buffer->GetStateForTest().current_buffer, 0u);
   EXPECT_EQ(buffer->GetStateForTest().total_buffer_count, 1u);
   EXPECT_EQ(buffer->GetStateForTest().current_frame, 0u);
+}
+
+TEST_P(HostBufferTest, PendingFramesSurviveArenaWrap) {
+  auto buffer = HostBuffer::Create(GetContext()->GetResourceAllocator(),
+                                   GetContext()->GetIdleWaiter(), 256);
+  // Model the ownership transfer to Vulkan command buffers with delayed fences.
+  std::vector<std::shared_ptr<const DeviceBuffer>> pending;
+  for (size_t i = 0; i < kHostBufferArenaSize + 2; ++i) {
+    auto uniform = buffer->EmplaceUniform(static_cast<uint8_t>(i));
+    auto vertices = buffer->Emplace(1024000, 0, [i](uint8_t* data) {
+      data[0] = static_cast<uint8_t>(i + 1);
+    });
+    ASSERT_TRUE(uniform);
+    ASSERT_TRUE(vertices);
+    pending.push_back(uniform.TakeBuffer());
+    pending.push_back(vertices.TakeBuffer());
+    buffer->Reset();
+  }
+  for (size_t i = 0; i < pending.size(); i += 2) {
+    ASSERT_TRUE(pending[i]);
+    ASSERT_TRUE(pending[i + 1]);
+    EXPECT_EQ(pending[i]->OnGetContents()[0], i / 2);
+    EXPECT_EQ(pending[i + 1]->OnGetContents()[0], i / 2 + 1);
+  }
+  // Replaced blocks are freed when their last submission completes.
+  std::weak_ptr<const DeviceBuffer> retired = pending.front();
+  pending.clear();
+  EXPECT_TRUE(retired.expired());
+}
+
+TEST_P(HostBufferTest, ReusesReleasedBlocksWithoutWaiting) {
+  auto waiter = std::make_shared<MockIdleWaiter>();
+  auto buffer =
+      HostBuffer::Create(GetContext()->GetResourceAllocator(), waiter, 256);
+  EXPECT_CALL(*waiter, WaitIdle()).Times(0);
+  auto first = buffer->EmplaceUniform(1u);
+  auto second = buffer->EmplaceUniform(2u);
+  ASSERT_EQ(first.GetBuffer(), second.GetBuffer());
+  auto pending = first.TakeBuffer();
+  ASSERT_TRUE(pending);
+  const auto* original = pending.get();
+  second = {};
+  pending.reset();
+  for (size_t i = 0; i < kHostBufferArenaSize; ++i) {
+    buffer->Reset();
+  }
+  EXPECT_EQ(buffer->EmplaceUniform(3u).GetBuffer(), original);
+  // Destruction still waits for outstanding device work.
+  EXPECT_CALL(*waiter, WaitIdle()).Times(1);
 }
 
 TEST_P(HostBufferTest, EmplaceWithProcIsAligned) {
