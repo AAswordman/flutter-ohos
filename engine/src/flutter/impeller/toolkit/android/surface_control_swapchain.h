@@ -42,6 +42,10 @@ class SurfaceControlSwapchain {
  private:
   friend class SurfaceControlSwapchainTestPeer;
 
+  static ARect ToDamageRect(ISize size,
+                            std::optional<IRect> damage,
+                            bool flip_vertical);
+
   struct Image {
     std::atomic_bool available = true;
     fml::UniqueFD fence;

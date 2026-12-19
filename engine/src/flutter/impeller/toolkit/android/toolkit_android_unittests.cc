@@ -19,6 +19,14 @@ namespace impeller::android {
 // requiring SurfaceFlinger to deliver callbacks in a particular order.
 class SurfaceControlSwapchainTestPeer {
  public:
+  static IRect DamageRect(ISize size,
+                          std::optional<IRect> damage,
+                          bool flip_vertical) {
+    const auto rect =
+        SurfaceControlSwapchain::ToDamageRect(size, damage, flip_vertical);
+    return IRect::MakeLTRB(rect.left, rect.top, rect.right, rect.bottom);
+  }
+
   static std::function<void(fml::UniqueFD)> Submit(
       SurfaceControlSwapchain& swapchain) {
     auto release = swapchain.MakeReleaseCallback();
@@ -46,6 +54,22 @@ namespace impeller::android::testing {
 TEST(ToolkitAndroidTest, CanCreateProcTable) {
   ProcTable proc_table;
   ASSERT_TRUE(proc_table.IsValid());
+}
+
+TEST(ToolkitAndroidTest, FullRepaintReplacesPartialSurfaceDamage) {
+  const ISize size{400, 320};
+  const auto top = IRect::MakeLTRB(32, 32, 352, 96);
+  const auto bottom = IRect::MakeLTRB(32, 224, 352, 288);
+  const auto full = IRect::MakeSize(size);
+  for (bool flip : {false, true}) {
+    const auto damage = [&](std::optional<IRect> area) {
+      return SurfaceControlSwapchainTestPeer::DamageRect(size, area, flip);
+    };
+    EXPECT_EQ(damage(top), flip ? bottom : top);
+    EXPECT_EQ(damage(std::nullopt), full);
+    EXPECT_EQ(damage(bottom), flip ? top : bottom);
+    EXPECT_EQ(damage(IRect{}), full);
+  }
 }
 
 TEST(ToolkitAndroidTest, ReusesUnsubmittedSwapchainImage) {

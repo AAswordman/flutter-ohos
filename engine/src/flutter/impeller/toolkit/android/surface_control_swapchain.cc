@@ -133,6 +133,23 @@ void SurfaceControlSwapchain::MarkSubmitted() {
   images_[submitted_]->available.store(false, std::memory_order_relaxed);
 }
 
+ARect SurfaceControlSwapchain::ToDamageRect(ISize size,
+                                            std::optional<IRect> damage,
+                                            bool flip_vertical) {
+  // SurfaceFlinger can retain the previous damage when a transaction omits
+  // the region. Explicitly reset it on full repaints (crbug.com/993977).
+  if (!damage || damage->IsEmpty()) {
+    damage = IRect::MakeSize(size);
+  }
+  const auto top =
+      flip_vertical ? size.height - damage->GetBottom() : damage->GetTop();
+  const auto bottom =
+      flip_vertical ? size.height - damage->GetTop() : damage->GetBottom();
+  return {static_cast<int32_t>(damage->GetLeft()), static_cast<int32_t>(top),
+          static_cast<int32_t>(damage->GetRight()),
+          static_cast<int32_t>(bottom)};
+}
+
 bool SurfaceControlSwapchain::Present(
     SurfaceTransaction& transaction,
     const std::shared_ptr<SurfaceControl>& control,
@@ -149,17 +166,9 @@ bool SurfaceControlSwapchain::Present(
     transaction.SetBufferTransform(*control,
                                    ANATIVEWINDOW_TRANSFORM_MIRROR_VERTICAL);
   }
-  if (damage && !damage->IsEmpty() &&
-      GetProcTable().ASurfaceTransaction_setDamageRegion) {
-    const auto height = buffer.GetDescriptor().size.height;
-    const auto top =
-        flip_vertical ? height - damage->GetBottom() : damage->GetTop();
-    const auto bottom =
-        flip_vertical ? height - damage->GetTop() : damage->GetBottom();
-    transaction.SetDamage(*control, {static_cast<int32_t>(damage->GetLeft()),
-                                     static_cast<int32_t>(top),
-                                     static_cast<int32_t>(damage->GetRight()),
-                                     static_cast<int32_t>(bottom)});
+  if (GetProcTable().ASurfaceTransaction_setDamageRegion) {
+    transaction.SetDamage(*control, ToDamageRect(buffer.GetDescriptor().size,
+                                                 damage, flip_vertical));
   }
   if (!transaction.Apply(
           [release = MakeReleaseCallback(),
