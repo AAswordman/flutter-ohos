@@ -9,8 +9,11 @@ import static io.flutter.Build.API_LEVELS;
 import android.content.Context;
 import android.graphics.PixelFormat;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.SparseArray;
 import android.view.AttachedSurfaceControl;
+import android.view.Choreographer;
 import android.view.MotionEvent;
 import android.view.MotionEvent.PointerCoords;
 import android.view.MotionEvent.PointerProperties;
@@ -39,6 +42,7 @@ import io.flutter.embedding.engine.systemchannels.PlatformViewsChannel;
 import io.flutter.embedding.engine.systemchannels.PlatformViewsChannel2;
 import io.flutter.plugin.editing.TextInputPlugin;
 import io.flutter.view.AccessibilityBridge;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -73,6 +77,73 @@ public class PlatformViewsController2 implements PlatformViewsAccessibilityDeleg
   private final SparseArray<PlatformView> platformViews;
   private final SparseArray<FlutterMutatorView> platformViewParent;
   private final MotionEventTracker motionEventTracker;
+
+  // Raster seals one transaction batch per frame in swapTransactions(). On the
+  // platform thread, keep the view mutations with that batch until ViewRoot
+  // has drawn the preceding frame (flutter/flutter#194591).
+  private interface FrameOperation extends Runnable {
+    default void detach() {}
+  }
+
+  private final ArrayDeque<FrameOperation> deferredOperations = new ArrayDeque<>();
+  private final Handler mainHandler = new Handler(Looper.getMainLooper());
+  private boolean stagedForDraw;
+  private boolean traversalStarted;
+  private final Runnable afterTraversal = this::finishTraversal;
+  private final Choreographer.FrameCallback traversalCallback =
+      time -> {
+        traversalStarted = true;
+        mainHandler.postAtFrontOfQueue(afterTraversal);
+      };
+
+  @RequiresApi(API_LEVELS.API_34)
+  private void deferTransaction(@Nullable SurfaceControl.Transaction tx, Runnable commit) {
+    deferredOperations.addLast(
+        new FrameOperation() {
+          @Override
+          public void run() {
+            commit.run();
+          }
+
+          @Override
+          public void detach() {
+            // Complete native buffer ownership even when the view is gone.
+            if (tx != null) {
+              tx.apply();
+              tx.close();
+            }
+          }
+        });
+  }
+
+  private boolean shouldDefer() {
+    // A native looper task can run after doFrame but before the posted message.
+    if (traversalStarted) {
+      finishTraversal();
+    }
+    return stagedForDraw;
+  }
+
+  private void finishTraversal() {
+    mainHandler.removeCallbacks(afterTraversal);
+    stagedForDraw = false;
+    traversalStarted = false;
+    while (!stagedForDraw && !deferredOperations.isEmpty()) {
+      deferredOperations.removeFirst().run();
+    }
+  }
+
+  private void cancelTraversal() {
+    if (stagedForDraw) {
+      Choreographer.getInstance().removeFrameCallback(traversalCallback);
+      mainHandler.removeCallbacks(afterTraversal);
+      stagedForDraw = false;
+      traversalStarted = false;
+      while (!deferredOperations.isEmpty()) {
+        deferredOperations.removeFirst().detach();
+      }
+    }
+  }
 
   private final ArrayList<SurfaceControl.Transaction> pendingTransactions = new ArrayList<>();
   // Keep a slot for every frame. An empty frame must not consume a later frame's
@@ -275,6 +346,7 @@ public class PlatformViewsController2 implements PlatformViewsAccessibilityDeleg
    * fragment needs to be displayed, a new Flutter view is created, so attachToView is called again.
    */
   public void detachFromView() {
+    cancelTraversal();
     // Remove wrapper for platform views that are composed at the view hierarchy level.
     for (int index = 0; index < platformViewParent.size(); index++) {
       final FlutterMutatorView view = platformViewParent.valueAt(index);
@@ -337,6 +409,7 @@ public class PlatformViewsController2 implements PlatformViewsAccessibilityDeleg
    * PlatformViewsController} detaches from JNI.
    */
   public void onDetachedFromJNI() {
+    cancelTraversal();
     if (Build.VERSION.SDK_INT >= API_LEVELS.API_34) {
       final SurfaceControl.Transaction spare = spareTransaction.getAndSet(null);
       if (spare != null) {
@@ -347,6 +420,7 @@ public class PlatformViewsController2 implements PlatformViewsAccessibilityDeleg
   }
 
   public void onPreEngineRestart() {
+    cancelTraversal();
     diposeAllViews();
   }
 
@@ -541,6 +615,13 @@ public class PlatformViewsController2 implements PlatformViewsAccessibilityDeleg
       int viewWidth,
       int viewHeight,
       @NonNull FlutterMutatorsStack mutatorsStack) {
+    if (shouldDefer()) {
+      deferredOperations.addLast(
+          () ->
+              onDisplayPlatformView(
+                  viewId, x, y, width, height, viewWidth, viewHeight, mutatorsStack));
+      return;
+    }
     if (flutterView == null || !initializePlatformViewIfNeeded(viewId)) {
       return;
     }
@@ -564,6 +645,10 @@ public class PlatformViewsController2 implements PlatformViewsAccessibilityDeleg
   }
 
   public void hidePlatformView(int viewId) {
+    if (shouldDefer()) {
+      deferredOperations.addLast(() -> hidePlatformView(viewId));
+      return;
+    }
     final FlutterMutatorView parentView = platformViewParent.get(viewId);
     if (parentView != null) {
       parentView.setVisibility(View.GONE);
@@ -573,6 +658,15 @@ public class PlatformViewsController2 implements PlatformViewsAccessibilityDeleg
   @RequiresApi(API_LEVELS.API_34)
   public void onEndFrame() {
     final Optional<SurfaceControl.Transaction> frame = frames.poll();
+    if (shouldDefer()) {
+      deferTransaction(frame == null ? null : frame.orElse(null), () -> commitFrame(frame));
+      return;
+    }
+    commitFrame(frame);
+  }
+
+  @RequiresApi(API_LEVELS.API_34)
+  private void commitFrame(@Nullable Optional<SurfaceControl.Transaction> frame) {
     if (frame == null || (!frame.isPresent() && overlaySurfaceControl == null)) {
       return;
     }
@@ -598,6 +692,10 @@ public class PlatformViewsController2 implements PlatformViewsAccessibilityDeleg
       }
       if (root.applyTransactionOnDraw(transaction)) {
         flutterView.invalidate();
+        if (flutterView.isAttachedToWindow()) {
+          stagedForDraw = true;
+          Choreographer.getInstance().postFrameCallback(traversalCallback);
+        }
         return;
       }
     }
@@ -640,6 +738,15 @@ public class PlatformViewsController2 implements PlatformViewsAccessibilityDeleg
       return;
     }
     final SurfaceControl.Transaction transaction = frame.get();
+    if (shouldDefer()) {
+      deferTransaction(transaction, () -> applyDirectly(transaction));
+      return;
+    }
+    applyDirectly(transaction);
+  }
+
+  @RequiresApi(API_LEVELS.API_34)
+  private void applyDirectly(SurfaceControl.Transaction transaction) {
     // apply() clears the transaction. The submitted buffer still belongs to
     // SurfaceFlinger until its release fence signals. Never recycle a transaction
     // handed to applyTransactionOnDraw, which transfers ownership to ViewRoot.
@@ -690,11 +797,19 @@ public class PlatformViewsController2 implements PlatformViewsAccessibilityDeleg
 
   @RequiresApi(API_LEVELS.API_34)
   public void showOverlaySurface() {
+    if (shouldDefer()) {
+      deferredOperations.addLast(() -> showOverlaySurface());
+      return;
+    }
     overlayVisible = true;
   }
 
   @RequiresApi(API_LEVELS.API_34)
   public void hideOverlaySurface() {
+    if (shouldDefer()) {
+      deferredOperations.addLast(() -> hideOverlaySurface());
+      return;
+    }
     overlayVisible = false;
   }
 

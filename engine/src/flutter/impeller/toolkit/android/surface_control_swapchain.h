@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 
 #include "flutter/fml/synchronization/waitable_event.h"
@@ -20,9 +21,8 @@ class SurfaceControlSwapchain {
 
   static bool IsAvailableOnPlatform();
 
-  // Vulkan shares a graphics queue across layers. Only enqueue work for a
-  // released buffer there. GLES imports its fence on the current EGL context.
-  int Acquire(bool require_signaled_fence = false);
+  // Never block the shared graphics queue on an unsignaled release fence.
+  int Acquire();
 
   int GetCurrentImageIndex() const { return current_; }
 
@@ -36,20 +36,27 @@ class SurfaceControlSwapchain {
                const std::shared_ptr<SurfaceControl>& control,
                const HardwareBuffer& buffer,
                fml::UniqueFD acquire_fence,
-               std::optional<IRect> damage,
-               bool flip_vertical);
+               std::optional<IRect> damage);
 
  private:
   friend class SurfaceControlSwapchainTestPeer;
 
-  static ARect ToDamageRect(ISize size,
-                            std::optional<IRect> damage,
-                            bool flip_vertical);
+  static ARect ToDamageRect(ISize size, std::optional<IRect> damage);
 
   struct Image {
     std::atomic_bool available = true;
     fml::UniqueFD fence;
   };
+
+  // API 34/35 only. A transaction completion describes the previously
+  // displayed buffer, which may differ from the previously submitted one.
+  struct Presentation {
+    std::mutex mutex;
+    uint64_t latest = 0;
+    std::shared_ptr<Image> displayed;
+  };
+  std::shared_ptr<Presentation> presentation_ =
+      std::make_shared<Presentation>();
 
   // The platform callback can outlive this swapchain on resize or detach.
   std::shared_ptr<fml::AutoResetWaitableEvent> released_ =
@@ -62,9 +69,10 @@ class SurfaceControlSwapchain {
   int allocated_ = 0;
   int current_ = -1;
   int submitted_ = -1;
+  bool acquired_ = false;
   uint32_t consecutive_misses_ = 0;
 
-  std::function<void(fml::UniqueFD)> MakeReleaseCallback() const;
+  std::function<void(fml::UniqueFD)> MakeReleaseCallback(bool per_buffer) const;
   void MarkSubmitted();
 };
 

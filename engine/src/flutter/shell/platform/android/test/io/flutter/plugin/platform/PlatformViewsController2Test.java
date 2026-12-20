@@ -14,6 +14,7 @@ import android.content.res.AssetManager;
 import android.graphics.SurfaceTexture;
 import android.media.Image;
 import android.util.SparseArray;
+import android.view.AttachedSurfaceControl;
 import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.SurfaceControl;
@@ -94,6 +95,65 @@ public class PlatformViewsController2Test {
     assertNotSame(frame, controller.createTransaction());
     controller.swapTransactions();
     controller.onEndFrame();
+  }
+
+  @Test
+  @Config(sdk = 34)
+  public void secondPlatformFrameWaitsForTraversalAndDetachCancelsReplay() {
+    PlatformViewsController2 controller = new PlatformViewsController2();
+    FlutterView view = mock(FlutterView.class);
+    AttachedSurfaceControl root = mock(AttachedSurfaceControl.class);
+    when(view.getRootSurfaceControl()).thenReturn(root);
+    when(view.isAttachedToWindow()).thenReturn(true);
+    when(root.applyTransactionOnDraw(any())).thenReturn(true);
+    controller.attachToView(view);
+    SurfaceControl.Transaction first = controller.createTransaction();
+    controller.swapTransactions();
+    controller.onEndFrame();
+    SurfaceControl.Transaction second = controller.createTransaction();
+    controller.swapTransactions();
+    controller.onEndFrame();
+    verify(root).applyTransactionOnDraw(first);
+    verify(root, never()).applyTransactionOnDraw(second);
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+        .idleFor(java.time.Duration.ofMillis(40));
+    verify(root).applyTransactionOnDraw(second);
+    controller.createTransaction();
+    controller.swapTransactions();
+    controller.onEndFrame();
+    SurfaceControl.Transaction last = controller.createTransaction();
+    controller.swapTransactions();
+    controller.onEndFrame();
+    controller.detachFromView();
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+        .idleFor(java.time.Duration.ofMillis(50));
+    verify(root, never()).applyTransactionOnDraw(last);
+  }
+
+  @Test
+  @Config(sdk = 34)
+  public void directFrameCannotOvertakeStagedPlatformFrame() {
+    PlatformViewsController2 controller = new PlatformViewsController2();
+    FlutterView view = mock(FlutterView.class);
+    AttachedSurfaceControl root = mock(AttachedSurfaceControl.class);
+    when(view.getRootSurfaceControl()).thenReturn(root);
+    when(view.isAttachedToWindow()).thenReturn(true);
+    when(root.applyTransactionOnDraw(any())).thenReturn(true);
+    controller.attachToView(view);
+    controller.createTransaction();
+    controller.swapTransactions();
+    controller.onEndFrame();
+    SurfaceControl.Transaction direct = controller.createTransaction();
+    controller.swapTransactions();
+    controller.applyTransactions();
+    assertNotSame(direct, controller.createTransaction());
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+        .idleFor(java.time.Duration.ofMillis(40));
+    assertSame(direct, controller.createTransaction());
+    controller.swapTransactions();
+    controller.applyTransactions();
+    controller.detachFromView();
+    controller.onDetachedFromJNI();
   }
 
   /** Native child layout is retained across position changes and updated on resize. */

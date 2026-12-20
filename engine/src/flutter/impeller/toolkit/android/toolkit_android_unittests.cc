@@ -19,17 +19,20 @@ namespace impeller::android {
 // requiring SurfaceFlinger to deliver callbacks in a particular order.
 class SurfaceControlSwapchainTestPeer {
  public:
-  static IRect DamageRect(ISize size,
-                          std::optional<IRect> damage,
-                          bool flip_vertical) {
-    const auto rect =
-        SurfaceControlSwapchain::ToDamageRect(size, damage, flip_vertical);
+  static void ReleaseBeforeApplyReturns(SurfaceControlSwapchain& swapchain) {
+    swapchain.MakeReleaseCallback(true)(fml::UniqueFD{});
+    swapchain.MarkSubmitted();
+  }
+
+  static IRect DamageRect(ISize size, std::optional<IRect> damage) {
+    const auto rect = SurfaceControlSwapchain::ToDamageRect(size, damage);
     return IRect::MakeLTRB(rect.left, rect.top, rect.right, rect.bottom);
   }
 
   static std::function<void(fml::UniqueFD)> Submit(
-      SurfaceControlSwapchain& swapchain) {
-    auto release = swapchain.MakeReleaseCallback();
+      SurfaceControlSwapchain& swapchain,
+      bool per_buffer = false) {
+    auto release = swapchain.MakeReleaseCallback(per_buffer);
     swapchain.MarkSubmitted();
     return release;
   }
@@ -61,15 +64,22 @@ TEST(ToolkitAndroidTest, FullRepaintReplacesPartialSurfaceDamage) {
   const auto top = IRect::MakeLTRB(32, 32, 352, 96);
   const auto bottom = IRect::MakeLTRB(32, 224, 352, 288);
   const auto full = IRect::MakeSize(size);
-  for (bool flip : {false, true}) {
-    const auto damage = [&](std::optional<IRect> area) {
-      return SurfaceControlSwapchainTestPeer::DamageRect(size, area, flip);
-    };
-    EXPECT_EQ(damage(top), flip ? bottom : top);
-    EXPECT_EQ(damage(std::nullopt), full);
-    EXPECT_EQ(damage(bottom), flip ? top : bottom);
-    EXPECT_EQ(damage(IRect{}), full);
-  }
+  const auto damage = [&](std::optional<IRect> area) {
+    return SurfaceControlSwapchainTestPeer::DamageRect(size, area);
+  };
+  EXPECT_EQ(damage(top), top);
+  EXPECT_EQ(damage(std::nullopt), full);
+  EXPECT_EQ(damage(bottom), bottom);
+  EXPECT_EQ(damage(IRect{}), full);
+}
+
+TEST(ToolkitAndroidTest, EarlyBufferReleaseIsNotLost) {
+  SurfaceControlSwapchain swapchain;
+  ASSERT_EQ(swapchain.Acquire(), 0);
+  SurfaceControlSwapchainTestPeer::ReleaseBeforeApplyReturns(swapchain);
+  ASSERT_EQ(swapchain.Acquire(), 0);
+  SurfaceControlSwapchainTestPeer::Submit(swapchain, true);
+  EXPECT_EQ(swapchain.Acquire(), 1);
 }
 
 TEST(ToolkitAndroidTest, ReusesUnsubmittedSwapchainImage) {
@@ -86,9 +96,9 @@ TEST(ToolkitAndroidTest, ReusesUnsubmittedSwapchainImage) {
 
 TEST(ToolkitAndroidTest, DoesNotQueueAnUnsignaledReleaseFenceOnVulkan) {
   SurfaceControlSwapchain swapchain;
-  ASSERT_EQ(swapchain.Acquire(true), 0);
-  EXPECT_FALSE(SurfaceControlSwapchainTestPeer::Submit(swapchain));
-  ASSERT_EQ(swapchain.Acquire(true), 1);
+  ASSERT_EQ(swapchain.Acquire(), 0);
+  SurfaceControlSwapchainTestPeer::Submit(swapchain)(fml::UniqueFD{});
+  ASSERT_EQ(swapchain.Acquire(), 1);
   auto release_zero = SurfaceControlSwapchainTestPeer::Submit(swapchain);
   ASSERT_TRUE(release_zero);
 
@@ -97,60 +107,68 @@ TEST(ToolkitAndroidTest, DoesNotQueueAnUnsignaledReleaseFenceOnVulkan) {
   const int fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
   ASSERT_GE(fd, 0);
   release_zero(fml::UniqueFD(fd));
-  ASSERT_EQ(swapchain.Acquire(true), 2);
+  ASSERT_EQ(swapchain.Acquire(), 2);
   auto release_one = SurfaceControlSwapchainTestPeer::Submit(swapchain);
   ASSERT_TRUE(release_one);
   release_one(fml::UniqueFD{});
-  ASSERT_EQ(swapchain.Acquire(true), 1);
+  ASSERT_EQ(swapchain.Acquire(), 1);
   SurfaceControlSwapchainTestPeer::Submit(swapchain);
 
   ASSERT_EQ(eventfd_write(fd, 1), 0);
-  ASSERT_EQ(swapchain.Acquire(true), 0);
+  ASSERT_EQ(swapchain.Acquire(), 0);
   EXPECT_EQ(swapchain.GetReleaseFence().get(), fd);
-  EXPECT_EQ(swapchain.Acquire(true), 0);
+  EXPECT_EQ(swapchain.Acquire(), 0);
   EXPECT_EQ(swapchain.GetImageCount(), 3);
 }
 
-TEST(ToolkitAndroidTest, DelayedCompletionsOnlyReleaseTheirPreviousSlots) {
+TEST(ToolkitAndroidTest, SupersededCompletionCannotRecycleDisplayedSlot) {
   SurfaceControlSwapchain swapchain;
   std::array<std::function<void(fml::UniqueFD)>,
              SurfaceControlSwapchain::kMaxImageCount>
       completions;
   for (int i = 0; i < SurfaceControlSwapchain::kMaxImageCount; ++i) {
-    ASSERT_EQ(swapchain.Acquire(true), i);
+    ASSERT_EQ(swapchain.Acquire(), i);
     completions[i] = SurfaceControlSwapchainTestPeer::Submit(swapchain);
   }
-  EXPECT_EQ(swapchain.Acquire(true), -1);
+  EXPECT_EQ(swapchain.Acquire(), -1);
   EXPECT_EQ(swapchain.GetImageCount(), SurfaceControlSwapchain::kMaxImageCount);
+  completions[0](fml::UniqueFD{});
   completions[4](fml::UniqueFD{});
-  EXPECT_EQ(swapchain.Acquire(true), 3);
+  // Frames 1..3 were superseded. 0 was visible, so 4 releases 0, not 3.
+  EXPECT_EQ(swapchain.Acquire(), 0);
   auto old_completion = SurfaceControlSwapchainTestPeer::Submit(swapchain);
-  completions[1](fml::UniqueFD{});
-  EXPECT_EQ(swapchain.Acquire(true), 0);
+  completions[3](fml::UniqueFD{});
+  EXPECT_EQ(swapchain.Acquire(), 3);
+  SurfaceControlSwapchainTestPeer::Submit(swapchain);
+  completions[5](fml::UniqueFD{});
+  EXPECT_EQ(swapchain.Acquire(), 4);
 
   // Resize while the previous generation still has completions in flight.
   swapchain = {};
-  ASSERT_EQ(swapchain.Acquire(true), 0);
+  ASSERT_EQ(swapchain.Acquire(), 0);
   SurfaceControlSwapchainTestPeer::Submit(swapchain);
   old_completion(fml::UniqueFD{});
   completions[2](fml::UniqueFD{});
-  ASSERT_EQ(swapchain.Acquire(true), 1);
+  ASSERT_EQ(swapchain.Acquire(), 1);
 }
 
-TEST(ToolkitAndroidTest, EGLStillReceivesPendingReleaseFence) {
+TEST(ToolkitAndroidTest, BufferReleaseTargetsOnlyItsOwnImage) {
   SurfaceControlSwapchain swapchain;
   ASSERT_EQ(swapchain.Acquire(), 0);
-  SurfaceControlSwapchainTestPeer::Submit(swapchain);
+  auto first = SurfaceControlSwapchainTestPeer::Submit(swapchain, true);
   ASSERT_EQ(swapchain.Acquire(), 1);
-  auto release = SurfaceControlSwapchainTestPeer::Submit(swapchain);
-  const int fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
-  ASSERT_GE(fd, 0);
-  release(fml::UniqueFD(fd));
+  auto second = SurfaceControlSwapchainTestPeer::Submit(swapchain, true);
+  ASSERT_EQ(swapchain.Acquire(), 2);
+  SurfaceControlSwapchainTestPeer::Submit(swapchain, true);
+  second(fml::UniqueFD{});
+  EXPECT_EQ(swapchain.Acquire(), 1);
+  SurfaceControlSwapchainTestPeer::Submit(swapchain, true);
+  first(fml::UniqueFD{});
   EXPECT_EQ(swapchain.Acquire(), 0);
-  EXPECT_EQ(swapchain.GetReleaseFence().get(), fd);
 }
 
 TEST(ToolkitAndroidTest, SwapchainRequiresReleaseFenceSupport) {
+  DISABLE_ANDROID_PROC(ASurfaceTransaction_setBufferWithRelease);
   DISABLE_ANDROID_PROC(ASurfaceTransactionStats_getPreviousReleaseFenceFd);
   EXPECT_FALSE(SurfaceControlSwapchain::IsAvailableOnPlatform());
 }

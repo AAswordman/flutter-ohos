@@ -1,7 +1,7 @@
 #include "impeller/toolkit/android/surface_control_swapchain.h"
 
-#include <android/native_window.h>
 #include <poll.h>
+#include <utility>
 
 #include "flutter/fml/trace_event.h"
 #include "impeller/toolkit/android/hardware_buffer.h"
@@ -16,14 +16,15 @@ bool SurfaceControlSwapchain::IsAvailableOnPlatform() {
          HardwareBuffer::IsAvailableOnPlatform() &&
          SurfaceTransaction::IsAvailableOnPlatform() &&
          procs.ASurfaceTransaction_setBuffer &&
-         procs.ASurfaceTransaction_setOnComplete &&
-         procs.ASurfaceTransactionStats_getPreviousReleaseFenceFd &&
+         (procs.ASurfaceTransaction_setBufferWithRelease ||
+          (procs.ASurfaceTransaction_setOnComplete &&
+           procs.ASurfaceTransactionStats_getPreviousReleaseFenceFd)) &&
          (android_get_device_api_level() < 34 ||
           procs.ASurfaceTransaction_fromJava);
 }
 
-int SurfaceControlSwapchain::Acquire(bool require_signaled_fence) {
-  if (current_ != submitted_) {
+int SurfaceControlSwapchain::Acquire() {
+  if (acquired_) {
     return current_;
   }
 
@@ -45,7 +46,7 @@ int SurfaceControlSwapchain::Acquire(bool require_signaled_fence) {
         continue;
       }
       released_mask |= 1u << index;
-      if (!require_signaled_fence || !image.fence.is_valid()) {
+      if (!image.fence.is_valid()) {
         return index;
       }
       auto& fd = pending[pending_count];
@@ -64,7 +65,7 @@ int SurfaceControlSwapchain::Acquire(bool require_signaled_fence) {
   };
 
   const bool at_capacity = allocated_ == kMaxImageCount;
-  if (at_capacity && require_signaled_fence) {
+  if (at_capacity) {
     // Reset before scanning so a concurrent release cannot be missed.
     released_->Reset();
   }
@@ -72,7 +73,7 @@ int SurfaceControlSwapchain::Acquire(bool require_signaled_fence) {
   if (index < 0 && !at_capacity) {
     index = allocated_++;
     images_[index] = std::make_shared<Image>();
-  } else if (index < 0 && require_signaled_fence) {
+  } else if (index < 0) {
     // Allow at most one 120 Hz refresh for backpressure. Platform work
     // needed to apply the transaction may itself be waiting on raster.
     constexpr int kWaitMillis = 8;
@@ -98,26 +99,34 @@ int SurfaceControlSwapchain::Acquire(bool require_signaled_fence) {
     return -1;
   }
   consecutive_misses_ = 0;
+  // A per-buffer release may run before Apply returns, even for the
+  // most recently submitted index. Reserve the slot before publishing it.
+  images_[index]->available.store(false, std::memory_order_relaxed);
+  acquired_ = true;
   current_ = index;
   return index;
 }
 
-std::function<void(fml::UniqueFD)>
-SurfaceControlSwapchain::MakeReleaseCallback() const {
-  if (submitted_ < 0) {
-    return {};
-  }
-  return [previous = images_[submitted_], released = released_,
-          generation = generation_, frame = presents_ + 1,
-          slot = submitted_](fml::UniqueFD fd) {
-    if (frame <= kMaxImageCount + 1 || frame % 600 == 0) {
-      FML_LOG(IMPORTANT) << "SurfaceControl complete: generation=" << generation
-                         << " frame=" << frame << " released=" << slot
-                         << " has_fence=" << fd.is_valid();
+std::function<void(fml::UniqueFD)> SurfaceControlSwapchain::MakeReleaseCallback(
+    bool per_buffer) const {
+  return [image = images_[current_], released = released_,
+          state = per_buffer ? nullptr : presentation_,
+          frame = presents_ + 1](fml::UniqueFD fd) {
+    auto reusable = image;
+    if (state) {
+      std::scoped_lock lock(state->mutex);
+      // Multiple transactions can be merged into one Android draw. A late
+      // completion must never replace the newer image still on screen.
+      if (frame > state->latest) {
+        state->latest = frame;
+        reusable = std::exchange(state->displayed, image);
+      }
     }
-    previous->fence = std::move(fd);
-    previous->available.store(true, std::memory_order_release);
-    released->Signal();
+    if (reusable) {
+      reusable->fence = std::move(fd);
+      reusable->available.store(true, std::memory_order_release);
+      released->Signal();
+    }
   };
 }
 
@@ -130,24 +139,19 @@ void SurfaceControlSwapchain::MarkSubmitted() {
                        << " allocated=" << allocated_;
   }
   submitted_ = current_;
-  images_[submitted_]->available.store(false, std::memory_order_relaxed);
+  acquired_ = false;
 }
 
 ARect SurfaceControlSwapchain::ToDamageRect(ISize size,
-                                            std::optional<IRect> damage,
-                                            bool flip_vertical) {
-  // SurfaceFlinger can retain the previous damage when a transaction omits
-  // the region. Explicitly reset it on full repaints (crbug.com/993977).
+                                            std::optional<IRect> damage) {
+  // Omission can retain the previous transaction's partial damage.
   if (!damage || damage->IsEmpty()) {
     damage = IRect::MakeSize(size);
   }
-  const auto top =
-      flip_vertical ? size.height - damage->GetBottom() : damage->GetTop();
-  const auto bottom =
-      flip_vertical ? size.height - damage->GetTop() : damage->GetBottom();
-  return {static_cast<int32_t>(damage->GetLeft()), static_cast<int32_t>(top),
+  return {static_cast<int32_t>(damage->GetLeft()),
+          static_cast<int32_t>(damage->GetTop()),
           static_cast<int32_t>(damage->GetRight()),
-          static_cast<int32_t>(bottom)};
+          static_cast<int32_t>(damage->GetBottom())};
 }
 
 bool SurfaceControlSwapchain::Present(
@@ -155,29 +159,32 @@ bool SurfaceControlSwapchain::Present(
     const std::shared_ptr<SurfaceControl>& control,
     const HardwareBuffer& buffer,
     fml::UniqueFD acquire_fence,
-    std::optional<IRect> damage,
-    bool flip_vertical) {
-  if (current_ < 0 || current_ == submitted_ ||
-      !transaction.SetContents(control.get(), &buffer,
-                               std::move(acquire_fence))) {
+    std::optional<IRect> damage) {
+  if (!acquired_) {
     return false;
   }
-  if (flip_vertical) {
-    transaction.SetBufferTransform(*control,
-                                   ANATIVEWINDOW_TRANSFORM_MIRROR_VERTICAL);
+  const bool per_buffer =
+      GetProcTable().ASurfaceTransaction_setBufferWithRelease.IsAvailable();
+  auto release = MakeReleaseCallback(per_buffer);
+  if (!transaction.SetContents(control.get(), &buffer, std::move(acquire_fence),
+                               per_buffer ? std::move(release) : nullptr)) {
+    return false;
   }
   if (GetProcTable().ASurfaceTransaction_setDamageRegion) {
-    transaction.SetDamage(*control, ToDamageRect(buffer.GetDescriptor().size,
-                                                 damage, flip_vertical));
+    transaction.SetDamage(*control,
+                          ToDamageRect(buffer.GetDescriptor().size, damage));
   }
-  if (!transaction.Apply(
-          [release = MakeReleaseCallback(),
-           weak = std::weak_ptr(control)](ASurfaceTransactionStats* stats) {
-            auto surface = weak.lock();
-            if (release && surface) {
-              release(CreatePreviousReleaseFence(*surface, stats));
-            }
-          })) {
+  if (per_buffer) {
+    if (!transaction.Apply()) {
+      return false;
+    }
+  } else if (!transaction.Apply(
+                 [release = std::move(release), weak = std::weak_ptr(control)](
+                     ASurfaceTransactionStats* stats) {
+                   if (auto surface = weak.lock()) {
+                     release(CreatePreviousReleaseFence(*surface, stats));
+                   }
+                 })) {
     return false;
   }
   MarkSubmitted();

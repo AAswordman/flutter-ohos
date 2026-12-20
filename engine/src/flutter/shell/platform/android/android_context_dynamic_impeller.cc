@@ -145,8 +145,7 @@ AndroidContextDynamicImpeller::AndroidContextDynamicImpeller(
 AndroidContextDynamicImpeller::~AndroidContextDynamicImpeller() = default;
 
 bool AndroidContextDynamicImpeller::IsSurfaceControlEnabled() const {
-  return vk_context_ ? vk_context_->IsSurfaceControlEnabled()
-                     : gl_context_ && gl_context_->IsSurfaceControlEnabled();
+  return vk_context_ && vk_context_->IsSurfaceControlEnabled();
 }
 
 AndroidRenderingAPI AndroidContextDynamicImpeller::RenderingApi() const {
@@ -189,8 +188,7 @@ void AndroidContextDynamicImpeller::SetupImpellerContext() {
   if (!vk_context_) {
     gl_context_ = std::make_shared<AndroidContextGLImpeller>(
         std::make_unique<impeller::egl::Display>(),
-        settings_.enable_gpu_tracing, settings_.enable_partial_repaint,
-        settings_.enable_surface_control);
+        settings_.enable_gpu_tracing, settings_.enable_partial_repaint);
   }
 }
 

@@ -87,6 +87,7 @@ TEST_F(AndroidContextGLImpellerTest, MSAAFirstAttempt) {
   auto context =
       std::make_unique<AndroidContextGLImpeller>(std::move(display), true);
   ASSERT_TRUE(context);
+  EXPECT_FALSE(context->IsSurfaceControlEnabled());
 }
 
 TEST_F(AndroidContextGLImpellerTest, FallbackForEmulator) {

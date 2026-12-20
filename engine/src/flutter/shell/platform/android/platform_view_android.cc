@@ -136,7 +136,7 @@ static std::shared_ptr<flutter::AndroidContext> CreateAndroidContext(
     case AndroidRenderingAPI::kImpellerOpenGLES:
       return std::make_unique<AndroidContextGLImpeller>(
           std::make_unique<impeller::egl::Display>(), enable_opengl_gpu_tracing,
-          settings.enable_partial_repaint, settings.enable_surface_control);
+          settings.enable_partial_repaint);
     case AndroidRenderingAPI::kImpellerAutoselect:
       // Determine if we're using GL or Vulkan.
       return std::make_unique<AndroidContextDynamicImpeller>(settings);

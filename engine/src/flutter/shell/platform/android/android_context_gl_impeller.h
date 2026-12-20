@@ -15,8 +15,7 @@ class AndroidContextGLImpeller : public AndroidContext {
  public:
   AndroidContextGLImpeller(std::unique_ptr<impeller::egl::Display> display,
                            bool enable_gpu_tracing,
-                           bool enable_partial_repaint = false,
-                           bool enable_surface_control = false);
+                           bool enable_partial_repaint = false);
 
   ~AndroidContextGLImpeller();
 
@@ -29,10 +28,6 @@ class AndroidContextGLImpeller : public AndroidContext {
   /// @brief Whether partial repaint is enabled for surfaces using this
   ///        context.
   bool IsPartialRepaintEnabled() const;
-
-  bool IsSurfaceControlEnabled() const override {
-    return enable_surface_control_;
-  }
 
   bool ResourceContextMakeCurrent(impeller::egl::Surface* offscreen_surface);
   bool ResourceContextClearCurrent();
@@ -53,7 +48,6 @@ class AndroidContextGLImpeller : public AndroidContext {
   std::unique_ptr<impeller::egl::Context> offscreen_context_;
   bool is_valid_ = false;
   bool enable_partial_repaint_ = false;
-  bool enable_surface_control_ = false;
 
   FML_DISALLOW_COPY_AND_ASSIGN(AndroidContextGLImpeller);
 };

@@ -143,7 +143,7 @@ std::unique_ptr<Surface> AHBSwapchainImplVK::AcquireNextDrawable() {
   if (!is_valid_) {
     return nullptr;
   }
-  const int index = swapchain_.Acquire(/*require_signaled_fence=*/true);
+  const int index = swapchain_.Acquire();
   if (index < 0) {
     return nullptr;
   }
@@ -278,7 +278,7 @@ bool AHBSwapchainImplVK::Present(
   android::SurfaceTransaction transaction =
       (cb_) ? cb_() : impeller::android::SurfaceTransaction();
   return swapchain_.Present(transaction, control, *texture->GetBackingStore(),
-                            std::move(*fence), damage_, false);
+                            std::move(*fence), damage_);
 }
 
 void AHBSwapchainImplVK::AddFinalCommandBuffer(

@@ -78,16 +78,18 @@ class SurfaceTransaction {
   /// @param[in]  buffer          The hardware buffer.
   /// @param[in]  acquire_fence   The fence to wait on before setting the
   ///                             contents.
+  /// @param[in]  release         Optional API 36+ callback for this exact
+  ///                             buffer. Takes ownership of its release fence.
   ///
   /// @return     If the update was encoded in the transaction.
   ///
-  [[nodiscard]] bool SetContents(const SurfaceControl* control,
-                                 const HardwareBuffer* buffer,
-                                 fml::UniqueFD acquire_fence = {});
+  [[nodiscard]] bool SetContents(
+      const SurfaceControl* control,
+      const HardwareBuffer* buffer,
+      fml::UniqueFD acquire_fence = {},
+      std::function<void(fml::UniqueFD)> release = {});
 
   void SetDamage(const SurfaceControl& control, const ARect& damage);
-
-  void SetBufferTransform(const SurfaceControl& control, int32_t transform);
 
   //----------------------------------------------------------------------------
   /// @brief      Encodes the updated background color of the surface control.

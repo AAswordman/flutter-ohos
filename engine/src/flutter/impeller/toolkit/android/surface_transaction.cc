@@ -33,22 +33,19 @@ bool SurfaceTransaction::Apply(OnCompleteCallback callback) {
     return false;
   }
 
-  if (!callback) {
-    callback = [](auto) {};
-  }
-
   const auto& proc_table = GetProcTable();
-
-  auto data = std::make_unique<TransactionInFlightData>();
-  data->callback = callback;
-  proc_table.ASurfaceTransaction_setOnComplete(
-      transaction_.get().tx,  //
-      data.release(),         //
-      [](void* context, ASurfaceTransactionStats* stats) -> void {
-        auto data = reinterpret_cast<TransactionInFlightData*>(context);
-        data->callback(stats);
-        delete data;
-      });
+  if (callback) {
+    auto data = std::make_unique<TransactionInFlightData>();
+    data->callback = std::move(callback);
+    proc_table.ASurfaceTransaction_setOnComplete(
+        transaction_.get().tx,  //
+        data.release(),         //
+        [](void* context, ASurfaceTransactionStats* stats) -> void {
+          auto data = reinterpret_cast<TransactionInFlightData*>(context);
+          data->callback(stats);
+          delete data;
+        });
+  }
   // If the transaction was created in Java, then it must be applied in
   // the Java PlatformViewController and not as a part of the engine render
   // loop.
@@ -64,13 +61,30 @@ bool SurfaceTransaction::Apply(OnCompleteCallback callback) {
   return true;
 }
 
-bool SurfaceTransaction::SetContents(const SurfaceControl* control,
-                                     const HardwareBuffer* buffer,
-                                     fml::UniqueFD acquire_fence) {
+bool SurfaceTransaction::SetContents(
+    const SurfaceControl* control,
+    const HardwareBuffer* buffer,
+    fml::UniqueFD acquire_fence,
+    std::function<void(fml::UniqueFD)> release) {
   if (!IsValid() || !control || !control->IsValid() || !buffer ||
       !buffer->IsValid()) {
     VALIDATION_LOG << "Invalid control or buffer.";
     return false;
+  }
+  if (release) {
+    using Callback = std::function<void(fml::UniqueFD)>;
+    auto& set_buffer = GetProcTable().ASurfaceTransaction_setBufferWithRelease;
+    if (!set_buffer) {
+      return false;
+    }
+    set_buffer(
+        transaction_.get().tx, control->GetHandle(), buffer->GetHandle(),
+        acquire_fence.release(), new Callback(std::move(release)),
+        [](void* context, int fd) {
+          std::unique_ptr<Callback> callback(static_cast<Callback*>(context));
+          (*callback)(fml::UniqueFD(fd));
+        });
+    return true;
   }
   GetProcTable().ASurfaceTransaction_setBuffer(
       transaction_.get().tx,                                   //
@@ -85,12 +99,6 @@ void SurfaceTransaction::SetDamage(const SurfaceControl& control,
                                    const ARect& damage) {
   GetProcTable().ASurfaceTransaction_setDamageRegion(
       transaction_.get().tx, control.GetHandle(), &damage, 1u);
-}
-
-void SurfaceTransaction::SetBufferTransform(const SurfaceControl& control,
-                                            int32_t transform) {
-  GetProcTable().ASurfaceTransaction_setBufferTransform(
-      transaction_.get().tx, control.GetHandle(), transform);
 }
 
 bool SurfaceTransaction::SetBackgroundColor(const SurfaceControl& control,
