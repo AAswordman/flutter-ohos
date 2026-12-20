@@ -15,12 +15,12 @@ namespace impeller {
 namespace egl {
 
 //------------------------------------------------------------------------------
-/// @brief      An instance of an EGL surface. There is no ability to create
-///             surfaces directly. Instead, one must be created using a Display
-///             connection.
-///
+/// Owns an EGL surface and tracks damage across successful presentations.
 class Surface {
  public:
+  // Takes ownership of surface. The display must outlive this object.
+  Surface(EGLDisplay display, EGLSurface surface);
+
   ~Surface();
 
   //----------------------------------------------------------------------------
@@ -39,7 +39,7 @@ class Surface {
   ///
   /// @return     True if the surface could be presented.
   ///
-  bool Present() const;
+  bool Present();
 
   //----------------------------------------------------------------------------
   /// @brief      Present the surface, hinting that only the given region of
@@ -68,7 +68,7 @@ class Surface {
   ///             date, or `std::nullopt` if it cannot be determined and the
   ///             whole surface must be repainted.
   ///
-  std::optional<IRect> InitialDamage() const;
+  std::optional<IRect> InitialDamage();
 
   //----------------------------------------------------------------------------
   /// @brief      Set the region of the surface that will be modified this
@@ -77,8 +77,6 @@ class Surface {
   void SetDamageRegion(std::optional<IRect> buffer_damage);
 
  private:
-  friend class Display;
-
   EGLDisplay display_ = EGL_NO_DISPLAY;
   EGLSurface surface_ = EGL_NO_SURFACE;
 
@@ -86,10 +84,13 @@ class Surface {
   PFNEGLSWAPBUFFERSWITHDAMAGEKHRPROC swap_buffers_with_damage_ = nullptr;
   bool has_buffer_age_ = false;
 
+  // KHR_partial_update requires one age query before declaring damage and
+  // prohibits changing the damage region again until the next swap.
+  enum class DamageState { kIdle, kQueried, kDeclared };
+  DamageState damage_state_ = DamageState::kIdle;
+
   // Frame damage of the previous presents, newest last.
   std::deque<IRect> damage_history_;
-
-  Surface(EGLDisplay display, EGLSurface surface);
 
   Surface(const Surface&) = delete;
 

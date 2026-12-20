@@ -122,12 +122,6 @@ std::unique_ptr<SurfaceFrame> GPUSurfaceGLImpeller::AcquireFrame(
       return false;
     }
 
-    auto display_list = surface_frame.BuildDisplayList();
-    if (!display_list) {
-      FML_LOG(ERROR) << "Could not build display list for surface frame.";
-      return false;
-    }
-
     auto buffer_damage = surface_frame.submit_info().buffer_damage;
     if (buffer_damage.has_value()) {
       if (buffer_damage->IsEmpty()) {
@@ -138,6 +132,12 @@ std::unique_ptr<SurfaceFrame> GPUSurfaceGLImpeller::AcquireFrame(
       render_target.SetRenderArea(impeller::IRect::MakeXYWH(
           buffer_damage->GetX(), buffer_damage->GetY(),
           buffer_damage->GetWidth(), buffer_damage->GetHeight()));
+    }
+
+    auto display_list = surface_frame.BuildDisplayList();
+    if (!display_list) {
+      FML_LOG(ERROR) << "Could not build display list for surface frame.";
+      return false;
     }
 
     // EGL partial-update damage must be declared before rendering begins.

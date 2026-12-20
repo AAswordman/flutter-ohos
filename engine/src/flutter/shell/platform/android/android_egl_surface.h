@@ -13,18 +13,10 @@
 #include "flutter/display_list/geometry/dl_geometry_types.h"
 #include "flutter/fml/macros.h"
 #include "flutter/fml/time/time_point.h"
+#include "flutter/impeller/toolkit/egl/surface.h"
 #include "flutter/shell/platform/android/android_environment_gl.h"
 
 namespace flutter {
-
-//------------------------------------------------------------------------------
-/// Holds an `EGLSurface` reference.
-///
-///
-/// This can be used in conjunction to unique_ptr to provide better guarantees
-/// about the lifespan of the `EGLSurface` object.
-///
-class AndroidEGLSurfaceDamage;
 
 /// Result of calling MakeCurrent on AndroidEGLSurface.
 enum class AndroidEGLSurfaceMakeCurrentStatus {
@@ -77,11 +69,6 @@ class AndroidEGLSurface {
   std::optional<DlIRect> InitialDamage();
 
   //----------------------------------------------------------------------------
-  /// @brief      Sets the damage region for current surface. Corresponds to
-  //              eglSetDamageRegionKHR
-  void SetDamageRegion(const std::optional<DlIRect>& buffer_damage);
-
-  //----------------------------------------------------------------------------
   /// @brief      Sets the presentation time for the current surface. This
   //              corresponds to calling eglPresentationTimeAndroid when
   //              available.
@@ -104,10 +91,9 @@ class AndroidEGLSurface {
   /// Returns true if the EGLContext held is current for the display and surface
   bool IsContextCurrent() const;
 
-  const EGLSurface surface_;
+  impeller::egl::Surface surface_;
   const EGLDisplay display_;
   const EGLContext context_;
-  std::unique_ptr<AndroidEGLSurfaceDamage> damage_;
   PFNEGLPRESENTATIONTIMEANDROIDPROC presentation_time_proc_ = nullptr;
 };
 

@@ -137,7 +137,11 @@ SurfaceFrame::FramebufferInfo AndroidSurfaceGLSkia::GLContextFramebufferInfo()
   res.supports_readback = true;
   res.supports_partial_repaint = android_context_->IsPartialRepaintEnabled() &&
                                  onscreen_surface_->SupportsPartialRepaint();
-  res.existing_damage = onscreen_surface_->InitialDamage();
+  // Skia flushes before PresentSurface. Only query age and report swap
+  // damage, since declaring a KHR damage region after drawing is invalid.
+  if (res.supports_partial_repaint) {
+    res.existing_damage = onscreen_surface_->InitialDamage();
+  }
   // Some devices (Pixel2 XL) needs EGL_KHR_partial_update rect aligned to 4,
   // otherwise there are glitches
   // (https://github.com/flutter/flutter/issues/97482#)
@@ -146,12 +150,6 @@ SurfaceFrame::FramebufferInfo AndroidSurfaceGLSkia::GLContextFramebufferInfo()
   res.vertical_clip_alignment = 32;
 
   return res;
-}
-
-void AndroidSurfaceGLSkia::GLContextSetDamageRegion(
-    const std::optional<DlIRect>& region) {
-  FML_DCHECK(IsValid());
-  onscreen_surface_->SetDamageRegion(region);
 }
 
 bool AndroidSurfaceGLSkia::GLContextPresent(const GLPresentInfo& present_info) {
@@ -166,10 +164,7 @@ bool AndroidSurfaceGLSkia::GLContextPresent(const GLPresentInfo& present_info) {
 GLFBOInfo AndroidSurfaceGLSkia::GLContextFBO(GLFrameInfo frame_info) const {
   FML_DCHECK(IsValid());
   // The default window bound framebuffer on Android.
-  return GLFBOInfo{
-      .fbo_id = 0,
-      .existing_damage = onscreen_surface_->InitialDamage(),
-  };
+  return GLFBOInfo{.fbo_id = 0};
 }
 
 // |GPUSurfaceGLDelegate|

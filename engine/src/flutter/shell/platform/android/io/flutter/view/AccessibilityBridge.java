@@ -16,6 +16,7 @@ import android.opengl.Matrix;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.TextUtils;
 import android.view.MotionEvent;
@@ -265,6 +266,17 @@ public class AccessibilityBridge extends AccessibilityNodeProvider {
     return hoveredObject.id;
   }
 
+  // Only changes to traversal edges or route scopes require a reachability pass.
+  private boolean traversalDirty;
+  private long semanticsGeneration;
+
+  // Match ViewRootImpl's recurring subtree notification interval. The corresponding
+  // ViewConfiguration accessor is not part of the public Android SDK.
+  private static final long SUBTREE_EVENT_INTERVAL_MS = 100;
+  private long nextSubtreeEventTime;
+  private boolean subtreeEventPending;
+  private final Runnable sendPendingSubtreeEvent = this::dispatchRootChange;
+
   // A Java/Android cached representation of the Flutter app's navigation stack. The Flutter
   // navigation stack is tracked so that accessibility announcements can be made during Flutter's
   // navigation changes.
@@ -406,6 +418,7 @@ public class AccessibilityBridge extends AccessibilityNodeProvider {
               if (accessibilityEnabled) {
                 accessibilityChannel.onAndroidAccessibilityEnabled();
               } else {
+                cancelRootChange();
                 setAccessibleNavigation(false);
                 accessibilityChannel.onAndroidAccessibilityDisabled();
               }
@@ -597,6 +610,7 @@ public class AccessibilityBridge extends AccessibilityNodeProvider {
    */
   public void release() {
     isReleased = true;
+    cancelRootChange();
     platformViewsAccessibilityDelegate.detachAccessibilityBridge();
     setOnAccessibilityChangeListener(null);
     accessibilityManager.removeAccessibilityStateChangeListener(accessibilityStateChangeListener);
@@ -1657,6 +1671,7 @@ public class AccessibilityBridge extends AccessibilityNodeProvider {
       semanticsNode = new SemanticsNode(this);
       semanticsNode.id = id;
       flutterSemanticsTree.put(id, semanticsNode);
+      traversalDirty = true;
     }
     return semanticsNode;
   }
@@ -1818,6 +1833,7 @@ public class AccessibilityBridge extends AccessibilityNodeProvider {
       @NonNull ByteBuffer buffer,
       @NonNull String[] strings,
       @NonNull ByteBuffer[] stringAttributeArgs) {
+    semanticsGeneration++;
     ArrayList<SemanticsNode> updated = new ArrayList<>();
     while (buffer.hasRemaining()) {
       int id = buffer.getInt();
@@ -1842,62 +1858,12 @@ public class AccessibilityBridge extends AccessibilityNodeProvider {
       }
     }
 
-    Set<SemanticsNode> visitedObjects = new HashSet<>();
-    SemanticsNode rootObject = getRootSemanticsNode();
-    List<SemanticsNode> newRoutes = new ArrayList<>();
-    if (rootObject != null) {
-      final float[] identity = new float[16];
-      Matrix.setIdentityM(identity, 0);
-      rootObject.updateRecursively(identity, visitedObjects, false);
-      rootObject.collectRoutes(newRoutes);
+    if (traversalDirty) {
+      traversalDirty = false;
+      rebuildTraversal();
+      cancelRootChange();
     }
-
-    // Dispatch a TYPE_WINDOW_STATE_CHANGED event if the most recent route id changed from the
-    // previously cached route id.
-
-    // Finds the last route that is not in the previous routes.
-    SemanticsNode lastAdded = null;
-    for (SemanticsNode semanticsNode : newRoutes) {
-      if (!flutterNavigationStack.contains(semanticsNode.id)) {
-        lastAdded = semanticsNode;
-      }
-    }
-
-    // If all the routes are in the previous route, get the last route.
-    if (lastAdded == null && !newRoutes.isEmpty()) {
-      lastAdded = newRoutes.get(newRoutes.size() - 1);
-    }
-
-    // There are two cases if lastAdded != nil
-    // 1. lastAdded is not in previous routes. In this case,
-    //    lastAdded.id != previousRouteId
-    // 2. All new routes are in previous routes and
-    //    lastAdded = newRoutes.last.
-    // In the first case, we need to announce new route. In the second case,
-    // we need to announce if one list is shorter than the other.
-    if (lastAdded != null
-        && (lastAdded.id != previousRouteId || newRoutes.size() != flutterNavigationStack.size())) {
-      previousRouteId = lastAdded.id;
-      onWindowNameChange(lastAdded);
-    }
-    flutterNavigationStack.clear();
-    for (SemanticsNode semanticsNode : newRoutes) {
-      flutterNavigationStack.add(semanticsNode.id);
-    }
-
-    Iterator<Map.Entry<Integer, SemanticsNode>> it = flutterSemanticsTree.entrySet().iterator();
-    while (it.hasNext()) {
-      Map.Entry<Integer, SemanticsNode> entry = it.next();
-      SemanticsNode object = entry.getValue();
-      if (!visitedObjects.contains(object)) {
-        willRemoveSemanticsNode(object);
-        it.remove();
-      }
-    }
-
-    // TODO(goderbauer): Send this event only once (!) for changed subtrees,
-    //     see https://github.com/flutter/flutter/issues/14534
-    sendWindowContentChangeEvent(0);
+    notifyRootChange();
 
     for (SemanticsNode object : updated) {
       if (object.didScroll()) {
@@ -2023,6 +1989,93 @@ public class AccessibilityBridge extends AccessibilityNodeProvider {
         }
       }
     }
+  }
+
+  /** Resolve parentage, traversal order, routes and removals after structural updates only. */
+  private void rebuildTraversal() {
+    Set<SemanticsNode> visitedObjects = new HashSet<>();
+    SemanticsNode rootObject = getRootSemanticsNode();
+    List<SemanticsNode> newRoutes = new ArrayList<>();
+    if (rootObject != null) {
+      rootObject.collectTraversal(visitedObjects, newRoutes);
+    }
+
+    // Dispatch a TYPE_WINDOW_STATE_CHANGED event if the most recent route id changed from the
+    // previously cached route id.
+
+    // Finds the last route that is not in the previous routes.
+    SemanticsNode lastAdded = null;
+    for (SemanticsNode semanticsNode : newRoutes) {
+      if (!flutterNavigationStack.contains(semanticsNode.id)) {
+        lastAdded = semanticsNode;
+      }
+    }
+
+    // If all the routes are in the previous route, get the last route.
+    if (lastAdded == null && !newRoutes.isEmpty()) {
+      lastAdded = newRoutes.get(newRoutes.size() - 1);
+    }
+
+    // There are two cases if lastAdded != nil
+    // 1. lastAdded is not in previous routes. In this case,
+    //    lastAdded.id != previousRouteId
+    // 2. All new routes are in previous routes and
+    //    lastAdded = newRoutes.last.
+    // In the first case, we need to announce new route. In the second case,
+    // we need to announce if one list is shorter than the other.
+    if (lastAdded != null
+        && (lastAdded.id != previousRouteId || newRoutes.size() != flutterNavigationStack.size())) {
+      previousRouteId = lastAdded.id;
+      onWindowNameChange(lastAdded);
+    }
+    flutterNavigationStack.clear();
+    for (SemanticsNode semanticsNode : newRoutes) {
+      flutterNavigationStack.add(semanticsNode.id);
+    }
+
+    Iterator<Map.Entry<Integer, SemanticsNode>> it = flutterSemanticsTree.entrySet().iterator();
+    while (it.hasNext()) {
+      Map.Entry<Integer, SemanticsNode> entry = it.next();
+      SemanticsNode object = entry.getValue();
+      if (!visitedObjects.contains(object)) {
+        willRemoveSemanticsNode(object);
+        it.remove();
+      }
+    }
+  }
+
+  /** Merge recurring root invalidations without delaying targeted accessibility events. */
+  private void notifyRootChange() {
+    if (subtreeEventPending || isReleased || !accessibilityManager.isEnabled()) {
+      return;
+    }
+    long delay = nextSubtreeEventTime - SystemClock.uptimeMillis();
+    if (delay <= 0) {
+      dispatchRootChange();
+    } else {
+      subtreeEventPending = rootAccessibilityView.postDelayed(sendPendingSubtreeEvent, delay);
+      if (!subtreeEventPending) {
+        dispatchRootChange();
+      }
+    }
+  }
+
+  /** Notify Android of the latest snapshot, including the last update in a burst. */
+  private void dispatchRootChange() {
+    subtreeEventPending = false;
+    if (!isReleased && rootAccessibilityView.getParent() != null) {
+      nextSubtreeEventTime = SystemClock.uptimeMillis() + SUBTREE_EVENT_INTERVAL_MS;
+      sendWindowContentChangeEvent(ROOT_NODE_ID);
+    }
+  }
+
+  /** Invalidate scheduled work when the tree or accessibility owner is replaced. */
+  private void cancelRootChange() {
+    if (subtreeEventPending) {
+      rootAccessibilityView.removeCallbacks(sendPendingSubtreeEvent);
+      subtreeEventPending = false;
+    }
+    nextSubtreeEventTime = 0;
   }
 
   private AccessibilityEvent createTextChangedEvent(int id, String oldValue, String newValue) {
@@ -2258,6 +2311,7 @@ public class AccessibilityBridge extends AccessibilityNodeProvider {
    * </ul>
    */
   public void reset() {
+    cancelRootChange();
     flutterSemanticsTree.clear();
     if (accessibilityFocusedSemanticsNode != null) {
       sendAccessibilityEvent(
@@ -2512,10 +2566,7 @@ public class AccessibilityBridge extends AccessibilityNodeProvider {
     // order. The AccessibilityNodeInfo.setTraversalAfter must be called with
     // its previous sibling to determine the focus traversal order.
     //
-    // This property is updated in AccessibilityBridge.updateRecursively,
-    // which is called at the end of every semantics update, and it is used in
-    // AccessibilityBridge.createAccessibilityNodeInfo to set the "traversal
-    // after" of this node.
+    // collectTraversal updates this link whenever traversal order changes.
     private int previousNodeId = -1;
 
     // See Flutter's {@code SemanticsNode#textDirection}.
@@ -2549,7 +2600,7 @@ public class AccessibilityBridge extends AccessibilityNodeProvider {
     private boolean inverseTransformDirty = true;
     private float[] inverseTransform;
 
-    private boolean globalGeometryDirty = true;
+    private long geometryGeneration = -1;
     private float[] globalTransform;
     private Rect globalRect;
 
@@ -2735,23 +2786,14 @@ public class AccessibilityBridge extends AccessibilityNodeProvider {
       hitTestTransform = getMatrix4FromBuffer(buffer, hitTestTransform);
 
       inverseTransformDirty = true;
-      globalGeometryDirty = true;
-
-      final int traversalOrderChildCount = buffer.getInt();
-      childrenInTraversalOrder.clear();
-      for (int i = 0; i < traversalOrderChildCount; ++i) {
-        SemanticsNode child = accessibilityBridge.getOrCreateSemanticsNode(buffer.getInt());
-        child.parent = this;
-        childrenInTraversalOrder.add(child);
+      if (hadFlag(Flag.SCOPES_ROUTE) != hasFlag(Flag.SCOPES_ROUTE)) {
+        accessibilityBridge.traversalDirty = true;
       }
 
-      final int hitTestOrderChildCount = buffer.getInt();
-      childrenInHitTestOrder.clear();
-      for (int i = 0; i < hitTestOrderChildCount; ++i) {
-        SemanticsNode child = accessibilityBridge.getOrCreateSemanticsNode(buffer.getInt());
-        child.parent = this;
-        childrenInHitTestOrder.add(child);
+      if (readChildren(buffer, childrenInTraversalOrder)) {
+        accessibilityBridge.traversalDirty = true;
       }
+      readChildren(buffer, childrenInHitTestOrder);
 
       final int actionCount = buffer.getInt();
       if (actionCount == 0) {
@@ -2779,6 +2821,31 @@ public class AccessibilityBridge extends AccessibilityNodeProvider {
           customAccessibilityActions.add(action);
         }
       }
+    }
+
+    /** Decode the ordered IDs in place, retaining references when the list is unchanged. */
+    private boolean readChildren(ByteBuffer buffer, List<SemanticsNode> children) {
+      final int count = buffer.getInt();
+      final int oldCount = children.size();
+      boolean changed = count != oldCount;
+      for (int i = 0; i < count; i++) {
+        final int childId = buffer.getInt();
+        // A hit-test reference may outlive a node removed from the traversal tree.
+        if (i < oldCount && children.get(i).id == childId && children.get(i).parent != null) {
+          continue;
+        }
+        final SemanticsNode child = accessibilityBridge.getOrCreateSemanticsNode(childId);
+        if (i < oldCount) {
+          children.set(i, child);
+        } else {
+          children.add(child);
+        }
+        changed = true;
+      }
+      if (count < oldCount) {
+        children.subList(count, oldCount).clear();
+      }
+      return changed;
     }
 
     private List<StringAttribute> getStringAttributesFromBuffer(
@@ -2836,11 +2903,51 @@ public class AccessibilityBridge extends AccessibilityNodeProvider {
       }
     }
 
+    /** Resolve only the path Android queries, once per semantics snapshot. */
     private Rect getGlobalRect() {
-      if (BuildConfig.DEBUG && globalGeometryDirty) {
-        Log.e(TAG, "Attempted to getGlobalRect with a dirty geometry.");
+      if (geometryGeneration == accessibilityBridge.semanticsGeneration) {
+        return globalRect;
       }
+      if (globalTransform == null) {
+        globalTransform = new float[16];
+        globalRect = new Rect();
+      }
+      if (parent != null) {
+        parent.getGlobalRect();
+      }
+      if (transform == null) {
+        // A referenced child can arrive in a later semantics batch.
+        Arrays.fill(globalTransform, 0);
+        globalRect.setEmpty();
+      } else {
+        if (parent == null) {
+          System.arraycopy(transform, 0, globalTransform, 0, 16);
+        } else {
+          Matrix.multiplyMM(globalTransform, 0, parent.globalTransform, 0, transform, 0);
+        }
+        mapBounds();
+      }
+      geometryGeneration = accessibilityBridge.semanticsGeneration;
       return globalRect;
+    }
+
+    /** Project all four corners of the local z=0 plane without temporary vectors. */
+    private void mapBounds() {
+      final float[] m = globalTransform;
+      float minX = Float.POSITIVE_INFINITY, minY = Float.POSITIVE_INFINITY;
+      float maxX = Float.NEGATIVE_INFINITY, maxY = Float.NEGATIVE_INFINITY;
+      for (int i = 0; i < 4; i++) {
+        final float x = (i & 1) == 0 ? left : right;
+        final float y = (i & 2) == 0 ? top : bottom;
+        final float w = m[3] * x + m[7] * y + m[15];
+        final float px = (m[0] * x + m[4] * y + m[12]) / w;
+        final float py = (m[1] * x + m[5] * y + m[13]) / w;
+        minX = Math.min(minX, px);
+        minY = Math.min(minY, py);
+        maxX = Math.max(maxX, px);
+        maxY = Math.max(maxY, py);
+      }
+      globalRect.set(Math.round(minX), Math.round(minY), Math.round(maxX), Math.round(maxY));
     }
 
     /**
@@ -2898,12 +3005,18 @@ public class AccessibilityBridge extends AccessibilityNodeProvider {
           || (hint != null && !hint.isEmpty());
     }
 
-    private void collectRoutes(List<SemanticsNode> edges) {
+    /** Parentage follows traversal order, which may differ from the hit-test tree. */
+    private void collectTraversal(Set<SemanticsNode> visited, List<SemanticsNode> routes) {
+      visited.add(this);
       if (hasFlag(Flag.SCOPES_ROUTE)) {
-        edges.add(this);
+        routes.add(this);
       }
+      int previousId = -1;
       for (SemanticsNode child : childrenInTraversalOrder) {
-        child.collectRoutes(edges);
+        child.parent = this;
+        child.previousNodeId = previousId;
+        previousId = child.id;
+        child.collectTraversal(visited, routes);
       }
     }
 
@@ -2937,97 +3050,6 @@ public class AccessibilityBridge extends AccessibilityNodeProvider {
         return locale;
       }
       return accessibilityBridge.defaultLocale;
-    }
-
-    private void updateRecursively(
-        float[] ancestorTransform, Set<SemanticsNode> visitedObjects, boolean forceUpdate) {
-      visitedObjects.add(this);
-
-      if (globalGeometryDirty) {
-        forceUpdate = true;
-      }
-
-      if (forceUpdate) {
-        if (globalTransform == null) {
-          globalTransform = new float[16];
-        }
-        if (transform == null) {
-          if (BuildConfig.DEBUG) {
-            Log.e(TAG, "transform has not been initialized for id = " + id);
-            accessibilityBridge.getRootSemanticsNode().log("Semantics tree:", true);
-          }
-          transform = new float[16];
-        }
-        Matrix.multiplyMM(globalTransform, 0, ancestorTransform, 0, transform, 0);
-
-        final float[] sample = new float[4];
-        sample[2] = 0;
-        sample[3] = 1;
-
-        final float[] point1 = new float[4];
-        final float[] point2 = new float[4];
-        final float[] point3 = new float[4];
-        final float[] point4 = new float[4];
-
-        sample[0] = left;
-        sample[1] = top;
-        transformPoint(point1, globalTransform, sample);
-
-        sample[0] = right;
-        sample[1] = top;
-        transformPoint(point2, globalTransform, sample);
-
-        sample[0] = right;
-        sample[1] = bottom;
-        transformPoint(point3, globalTransform, sample);
-
-        sample[0] = left;
-        sample[1] = bottom;
-        transformPoint(point4, globalTransform, sample);
-
-        if (globalRect == null) globalRect = new Rect();
-
-        globalRect.set(
-            Math.round(min(point1[0], point2[0], point3[0], point4[0])),
-            Math.round(min(point1[1], point2[1], point3[1], point4[1])),
-            Math.round(max(point1[0], point2[0], point3[0], point4[0])),
-            Math.round(max(point1[1], point2[1], point3[1], point4[1])));
-
-        globalGeometryDirty = false;
-      }
-
-      if (BuildConfig.DEBUG) {
-        if (globalTransform == null) {
-          Log.e(TAG, "Expected globalTransform to not be null.");
-        }
-        if (globalRect == null) {
-          Log.e(TAG, "Expected globalRect to not be null.");
-        }
-      }
-
-      int previousNodeId = -1;
-      for (SemanticsNode child : childrenInTraversalOrder) {
-        child.previousNodeId = previousNodeId;
-        previousNodeId = child.id;
-        child.updateRecursively(globalTransform, visitedObjects, forceUpdate);
-      }
-    }
-
-    private void transformPoint(float[] result, float[] transform, float[] point) {
-      Matrix.multiplyMV(result, 0, transform, 0, point, 0);
-      final float w = result[3];
-      result[0] /= w;
-      result[1] /= w;
-      result[2] /= w;
-      result[3] = 0;
-    }
-
-    private float min(float a, float b, float c, float d) {
-      return Math.min(a, Math.min(b, Math.min(c, d)));
-    }
-
-    private float max(float a, float b, float c, float d) {
-      return Math.max(a, Math.max(b, Math.max(c, d)));
     }
 
     private CharSequence getValue() {

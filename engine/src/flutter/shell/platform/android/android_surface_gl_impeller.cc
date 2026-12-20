@@ -219,10 +219,10 @@ void AndroidSurfaceGLImpeller::GLContextSetDamageRegion(
 // |GPUSurfaceGLDelegate|
 bool AndroidSurfaceGLImpeller::GLContextPresent(
     const GLPresentInfo& present_info) {
+  if (present_info.buffer_damage && present_info.buffer_damage->IsEmpty()) {
+    return true;
+  }
   if (swapchain_) {
-    if (present_info.buffer_damage && present_info.buffer_damage->IsEmpty()) {
-      return true;
-    }
     impeller::android::SurfaceTransaction transaction(
         jni_facade_->createTransaction());
     return swapchain_->Present(transaction,

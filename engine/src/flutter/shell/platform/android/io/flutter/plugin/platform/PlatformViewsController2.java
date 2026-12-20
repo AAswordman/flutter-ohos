@@ -41,7 +41,9 @@ import io.flutter.plugin.editing.TextInputPlugin;
 import io.flutter.view.AccessibilityBridge;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Manages platform views.
@@ -73,8 +75,13 @@ public class PlatformViewsController2 implements PlatformViewsAccessibilityDeleg
   private final MotionEventTracker motionEventTracker;
 
   private final ArrayList<SurfaceControl.Transaction> pendingTransactions = new ArrayList<>();
-  private final ConcurrentLinkedQueue<SurfaceControl.Transaction> frames =
+  // Keep a slot for every frame. An empty frame must not consume a later frame's
+  // buffer, but only onEndFrame may need a transaction for overlay-only changes.
+  private final ConcurrentLinkedQueue<Optional<SurfaceControl.Transaction>> frames =
       new ConcurrentLinkedQueue<>();
+  // Only directly applied transactions return from the platform to the raster thread.
+  private final AtomicReference<SurfaceControl.Transaction> spareTransaction =
+      new AtomicReference<>();
   @Nullable private volatile FlutterOverlaySurface overlaySurface;
   @Nullable private SurfaceControl overlaySurfaceControl;
   private boolean overlayVisible;
@@ -330,6 +337,12 @@ public class PlatformViewsController2 implements PlatformViewsAccessibilityDeleg
    * PlatformViewsController} detaches from JNI.
    */
   public void onDetachedFromJNI() {
+    if (Build.VERSION.SDK_INT >= API_LEVELS.API_34) {
+      final SurfaceControl.Transaction spare = spareTransaction.getAndSet(null);
+      if (spare != null) {
+        spare.close();
+      }
+    }
     diposeAllViews();
   }
 
@@ -559,10 +572,11 @@ public class PlatformViewsController2 implements PlatformViewsAccessibilityDeleg
 
   @RequiresApi(API_LEVELS.API_34)
   public void onEndFrame() {
-    final SurfaceControl.Transaction transaction = frames.poll();
-    if (transaction == null) {
+    final Optional<SurfaceControl.Transaction> frame = frames.poll();
+    if (frame == null || (!frame.isPresent() && overlaySurfaceControl == null)) {
       return;
     }
+    final SurfaceControl.Transaction transaction = frame.orElseGet(SurfaceControl.Transaction::new);
     final AttachedSurfaceControl root =
         flutterView == null ? null : flutterView.getRootSurfaceControl();
     if (root != null) {
@@ -594,30 +608,43 @@ public class PlatformViewsController2 implements PlatformViewsAccessibilityDeleg
   // NOT called from UI thread.
   @RequiresApi(API_LEVELS.API_34)
   public void swapTransactions() {
-    final SurfaceControl.Transaction frame =
-        pendingTransactions.isEmpty() ? new SurfaceControl.Transaction() : pendingTransactions.get(0);
+    if (pendingTransactions.isEmpty()) {
+      frames.add(Optional.empty());
+      return;
+    }
+    final SurfaceControl.Transaction frame = pendingTransactions.get(0);
     for (int index = 1; index < pendingTransactions.size(); index++) {
       final SurfaceControl.Transaction other = pendingTransactions.get(index);
       frame.merge(other);
       other.close();
     }
     pendingTransactions.clear();
-    frames.add(frame);
+    frames.add(Optional.of(frame));
   }
 
   // NOT called from UI thread.
   @RequiresApi(API_LEVELS.API_34)
   public SurfaceControl.Transaction createTransaction() {
-    SurfaceControl.Transaction tx = new SurfaceControl.Transaction();
+    SurfaceControl.Transaction tx = spareTransaction.getAndSet(null);
+    if (tx == null) {
+      tx = new SurfaceControl.Transaction();
+    }
     pendingTransactions.add(tx);
     return tx;
   }
 
   @RequiresApi(API_LEVELS.API_34)
   public void applyTransactions() {
-    final SurfaceControl.Transaction transaction = frames.poll();
-    if (transaction != null) {
-      transaction.apply();
+    final Optional<SurfaceControl.Transaction> frame = frames.poll();
+    if (frame == null || !frame.isPresent()) {
+      return;
+    }
+    final SurfaceControl.Transaction transaction = frame.get();
+    // apply() clears the transaction. The submitted buffer still belongs to
+    // SurfaceFlinger until its release fence signals. Never recycle a transaction
+    // handed to applyTransactionOnDraw, which transfers ownership to ViewRoot.
+    transaction.apply();
+    if (!spareTransaction.compareAndSet(null, transaction)) {
       transaction.close();
     }
   }
@@ -630,7 +657,8 @@ public class PlatformViewsController2 implements PlatformViewsAccessibilityDeleg
     overlaySurfaceControl =
         new SurfaceControl.Builder()
             .setName("Flutter Overlay Surface")
-            .setBufferSize(Math.max(1, flutterView.getWidth()), Math.max(1, flutterView.getHeight()))
+            .setBufferSize(
+                Math.max(1, flutterView.getWidth()), Math.max(1, flutterView.getHeight()))
             .setFormat(PixelFormat.RGBA_8888)
             .setOpaque(false)
             .setHidden(true)

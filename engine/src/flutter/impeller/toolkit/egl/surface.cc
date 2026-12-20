@@ -4,7 +4,7 @@
 
 #include "impeller/toolkit/egl/surface.h"
 
-#include <string>
+#include <string_view>
 
 #include "flutter/fml/logging.h"
 
@@ -22,10 +22,10 @@ bool HasEGLExtension(EGLDisplay display, const char* extension) {
   if (extensions == nullptr) {
     return false;
   }
-  const std::string all_extensions(extensions);
-  const std::string target(extension);
+  const std::string_view all_extensions(extensions);
+  const std::string_view target(extension);
   size_t position = all_extensions.find(target);
-  while (position != std::string::npos) {
+  while (position != std::string_view::npos) {
     const bool starts_at_boundary =
         position == 0u || all_extensions[position - 1u] == ' ';
     const size_t end = position + target.size();
@@ -59,10 +59,18 @@ void Surface::InitDamageSupport() {
     return;
   }
 
-  // EGL_KHR_partial_update is intentionally not used: Adreno drivers reject
-  // eglSetDamageRegionKHR with EGL_BAD_ACCESS, and the region is only a
-  // tile-rendering optimization - correctness comes from the buffer age and
-  // the swap-with-damage hint below.
+  // KHR_partial_update also defines EGL_BUFFER_AGE (same token as EXT).
+  const bool partial_update =
+      HasEGLExtension(display_, "EGL_KHR_partial_update");
+  has_buffer_age_ =
+      partial_update || HasEGLExtension(display_, "EGL_EXT_buffer_age");
+  if (!has_buffer_age_) {
+    return;
+  }
+  if (partial_update) {
+    set_damage_region_ = reinterpret_cast<PFNEGLSETDAMAGEREGIONKHRPROC>(
+        ::eglGetProcAddress("eglSetDamageRegionKHR"));
+  }
 
   if (HasEGLExtension(display_, "EGL_EXT_swap_buffers_with_damage")) {
     swap_buffers_with_damage_ =
@@ -75,13 +83,6 @@ void Surface::InitDamageSupport() {
         reinterpret_cast<PFNEGLSWAPBUFFERSWITHDAMAGEKHRPROC>(
             ::eglGetProcAddress("eglSwapBuffersWithDamageKHR"));
   }
-
-  has_buffer_age_ = HasEGLExtension(display_, "EGL_EXT_buffer_age");
-
-  FML_LOG(IMPORTANT) << "EGL damage init: swap_with_damage="
-                     << (swap_buffers_with_damage_ != nullptr)
-                     << " set_damage_region=" << (set_damage_region_ != nullptr)
-                     << " buffer_age=" << has_buffer_age_;
 }
 
 const EGLSurface& Surface::GetHandle() const {
@@ -93,10 +94,6 @@ bool Surface::IsValid() const {
 }
 
 bool Surface::SupportsPartialRepaint() const {
-  // EGL_EXT_buffer_age is required. Without it the stale region of a back
-  // buffer cannot be known reliably: the age is unbounded when frames are
-  // intermittent (e.g. after idle), assuming a worst case under-repaints, and
-  // some drivers additionally mishandle the swap-with-damage hint.
   return has_buffer_age_ && swap_buffers_with_damage_ != nullptr;
 }
 
@@ -114,25 +111,22 @@ bool Surface::RectToEGL(const IRect& rect, EGLint out_rect[4]) const {
   return true;
 }
 
-std::optional<IRect> Surface::InitialDamage() const {
-  if (!SupportsPartialRepaint()) {
+std::optional<IRect> Surface::InitialDamage() {
+  if (!SupportsPartialRepaint() || damage_state_ == DamageState::kDeclared) {
     return std::nullopt;
   }
 
+  damage_state_ = DamageState::kIdle;
   EGLint buffer_age = 0;
-  if (has_buffer_age_) {
-    if (::eglQuerySurface(display_, surface_, EGL_BUFFER_AGE_EXT,
-                          &buffer_age) != EGL_TRUE ||
-        buffer_age <= 0) {
-      // The contents of the back buffer are undefined. Repaint everything.
-      return std::nullopt;
-    }
-  } else {
-    // No buffer age extension: assume the maximum buffering this device may
-    // use, so the union below covers every possibly-stale region.
-    buffer_age = static_cast<EGLint>(kMaxDamageHistorySize);
+  if (::eglQuerySurface(display_, surface_, EGL_BUFFER_AGE_EXT, &buffer_age) !=
+      EGL_TRUE) {
+    IMPELLER_LOG_EGL_ERROR;
+    return std::nullopt;
   }
-
+  if (buffer_age <= 0) {
+    return std::nullopt;
+  }
+  damage_state_ = DamageState::kQueried;
   if (buffer_age == 1) {
     // This back buffer was presented on the previous frame and is up to date.
     return IRect();
@@ -154,72 +148,56 @@ std::optional<IRect> Surface::InitialDamage() const {
 }
 
 void Surface::SetDamageRegion(std::optional<IRect> buffer_damage) {
-  if (set_damage_region_ == nullptr || !buffer_damage.has_value()) {
+  if (damage_state_ != DamageState::kQueried || !set_damage_region_ ||
+      !buffer_damage || buffer_damage->IsEmpty()) {
     return;
   }
   EGLint rect[4] = {};
   if (!RectToEGL(*buffer_damage, rect)) {
     return;
   }
+  damage_state_ = DamageState::kDeclared;
   if (set_damage_region_(display_, surface_, rect, 1) != EGL_TRUE) {
     IMPELLER_LOG_EGL_ERROR;
-    // The driver rejected the damage region. Disable partial repaint entirely
-    // so that rendering falls back to full frames, which also repairs any
-    // buffer contents that have already diverged.
-    FML_LOG(ERROR)
-        << "eglSetDamageRegionKHR failed, disabling partial repaint.";
+    // Buffer age and swap damage remain valid without the optional tile hint.
     set_damage_region_ = nullptr;
-    swap_buffers_with_damage_ = nullptr;
   }
 }
 
 void Surface::RecordFrameDamage(std::optional<IRect> frame_damage) {
-  IRect recorded;
-  if (frame_damage.has_value()) {
-    recorded = *frame_damage;
-  } else {
-    EGLint width = 0;
-    EGLint height = 0;
-    if (::eglQuerySurface(display_, surface_, EGL_WIDTH, &width) != EGL_TRUE ||
-        ::eglQuerySurface(display_, surface_, EGL_HEIGHT, &height) !=
-            EGL_TRUE) {
-      return;
-    }
-    recorded = IRect::MakeWH(width, height);
+  if (!frame_damage) {
+    // A full update breaks the chain of reconstructible partial frames.
+    damage_history_.clear();
+    return;
   }
-  damage_history_.push_back(recorded);
+  damage_history_.push_back(*frame_damage);
   while (damage_history_.size() > kMaxDamageHistorySize) {
     damage_history_.pop_front();
   }
 }
 
-bool Surface::Present() const {
-  const auto result = ::eglSwapBuffers(display_, surface_) == EGL_TRUE;
-  if (!result) {
-    IMPELLER_LOG_EGL_ERROR;
-  }
-  return result;
+bool Surface::Present() {
+  return Present(std::nullopt);
 }
 
 bool Surface::Present(std::optional<IRect> frame_damage) {
-  bool result = false;
   EGLint rect[4] = {};
-  if (frame_damage.has_value() && swap_buffers_with_damage_ != nullptr &&
-      RectToEGL(*frame_damage, rect)) {
-    result = swap_buffers_with_damage_(display_, surface_, rect, 1) == EGL_TRUE;
-    if (!result) {
-      IMPELLER_LOG_EGL_ERROR;
-    }
-  } else {
-    result = ::eglSwapBuffers(display_, surface_) == EGL_TRUE;
-    if (!result) {
-      IMPELLER_LOG_EGL_ERROR;
-    }
+  const bool with_damage = frame_damage && !frame_damage->IsEmpty() &&
+                           swap_buffers_with_damage_ &&
+                           RectToEGL(*frame_damage, rect);
+  const auto result =
+      with_damage ? swap_buffers_with_damage_(display_, surface_, rect, 1)
+                  : ::eglSwapBuffers(display_, surface_);
+  damage_state_ = DamageState::kIdle;
+  if (result != EGL_TRUE) {
+    IMPELLER_LOG_EGL_ERROR;
+    damage_history_.clear();
+    return false;
   }
-  if (result) {
+  if (SupportsPartialRepaint()) {
     RecordFrameDamage(frame_damage);
   }
-  return result;
+  return true;
 }
 
 }  // namespace egl

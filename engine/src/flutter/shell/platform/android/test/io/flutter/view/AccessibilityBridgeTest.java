@@ -14,6 +14,7 @@ import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.anyInt;
+import static org.mockito.Mockito.anyLong;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
@@ -613,6 +614,115 @@ public class AccessibilityBridgeTest {
     AccessibilityEvent event = eventCaptor.getAllValues().get(1);
     assertEquals(AccessibilityEvent.TYPE_VIEW_HOVER_ENTER, event.getEventType());
     assertEquals(2, accessibilityBridge.getHoveredObjectId());
+  }
+
+  @Test
+  public void itRefreshesChildBoundsAfterAnAncestorOnlyUpdate() {
+    AccessibilityBridge bridge = setUpBridge();
+    TestSemanticsNode root = new TestSemanticsNode();
+    TestSemanticsNode child = new TestSemanticsNode();
+    child.id = 1;
+    child.right = 10;
+    child.bottom = 20;
+    child.transform[12] = 3;
+    root.children.add(child);
+    root.toUpdate().sendUpdateToBridge(bridge);
+
+    Rect bounds = new Rect();
+    bridge.createAccessibilityNodeInfo(1).getBoundsInScreen(bounds);
+    assertEquals(new Rect(3, 0, 13, 20), bounds);
+
+    // Keep the reference but omit the child's unchanged payload.
+    TestSemanticsNode reference =
+        new TestSemanticsNode() {
+          @Override
+          protected void addToBuffer(
+              ByteBuffer bytes,
+              ArrayList<String> strings,
+              ArrayList<ByteBuffer> stringAttributeArgs) {}
+        };
+    reference.id = 1;
+    root.children.set(0, reference);
+    root.transform[0] = 0;
+    root.transform[1] = 1;
+    root.transform[4] = -1;
+    root.transform[5] = 0;
+    root.transform[12] = 50;
+    root.toUpdate().sendUpdateToBridge(bridge);
+    bridge.createAccessibilityNodeInfo(1).getBoundsInScreen(bounds);
+    assertEquals(new Rect(30, 3, 50, 13), bounds);
+
+    root.children.clear();
+    root.toUpdate().sendUpdateToBridge(bridge);
+    assertNull(bridge.createAccessibilityNodeInfo(1));
+  }
+
+  @Test
+  public void itCoalescesRootEventsAndCancelsPendingWorkOnRelease() {
+    View view = mock(View.class);
+    Context context = mock(Context.class);
+    when(view.getContext()).thenReturn(context);
+    when(context.getPackageName()).thenReturn("test");
+    AccessibilityManager manager = mock(AccessibilityManager.class);
+    AccessibilityBridge bridge = setUpBridge(view, manager, null);
+    ViewParent parent = mock(ViewParent.class);
+    when(view.getParent()).thenReturn(parent);
+    when(manager.isEnabled()).thenReturn(true);
+    when(view.postDelayed(any(Runnable.class), anyLong())).thenReturn(true);
+    TestSemanticsNode root = new TestSemanticsNode();
+    root.toUpdate().sendUpdateToBridge(bridge);
+    root.toUpdate().sendUpdateToBridge(bridge);
+    root.label = "latest";
+    root.toUpdate().sendUpdateToBridge(bridge);
+    verify(parent).requestSendAccessibilityEvent(eq(view), any(AccessibilityEvent.class));
+    ArgumentCaptor<Runnable> task = ArgumentCaptor.forClass(Runnable.class);
+    verify(view).postDelayed(task.capture(), anyLong());
+    assertEquals(
+        "latest", bridge.createAccessibilityNodeInfo(0).getContentDescription().toString());
+    task.getValue().run();
+    verify(parent, times(2)).requestSendAccessibilityEvent(eq(view), any(AccessibilityEvent.class));
+
+    root.toUpdate().sendUpdateToBridge(bridge);
+    bridge.release();
+    verify(view).removeCallbacks(task.getValue());
+    task.getValue().run();
+    verify(parent, times(2)).requestSendAccessibilityEvent(eq(view), any(AccessibilityEvent.class));
+  }
+
+  @Test
+  public void itDeliversLiveAndStructuralChangesWhileRootNotificationIsPending() {
+    View view = mock(View.class);
+    Context context = mock(Context.class);
+    when(view.getContext()).thenReturn(context);
+    when(context.getPackageName()).thenReturn("test");
+    AccessibilityManager manager = mock(AccessibilityManager.class);
+    AccessibilityBridge bridge = setUpBridge(view, manager, null);
+    ViewParent parent = mock(ViewParent.class);
+    when(view.getParent()).thenReturn(parent);
+    when(manager.isEnabled()).thenReturn(true);
+    when(view.postDelayed(any(Runnable.class), anyLong())).thenReturn(true);
+
+    TestSemanticsNode root = new TestSemanticsNode();
+    TestSemanticsNode child = new TestSemanticsNode();
+    child.id = 1;
+    child.addFlag(Flag.IS_LIVE_REGION);
+    root.children.add(child);
+    root.toUpdate().sendUpdateToBridge(bridge);
+    child.label = "announcement";
+    child.toUpdate().sendUpdateToBridge(bridge);
+    verify(view).postDelayed(any(Runnable.class), anyLong());
+    verify(parent, times(2)).requestSendAccessibilityEvent(eq(view), any(AccessibilityEvent.class));
+
+    root.children.clear();
+    root.toUpdate().sendUpdateToBridge(bridge);
+    verify(view).removeCallbacks(any(Runnable.class));
+    verify(parent, times(3)).requestSendAccessibilityEvent(eq(view), any(AccessibilityEvent.class));
+
+    root.toUpdate().sendUpdateToBridge(bridge);
+    bridge.reset();
+    verify(view, times(2)).removeCallbacks(any(Runnable.class));
+    verify(parent, times(4)).requestSendAccessibilityEvent(eq(view), any(AccessibilityEvent.class));
+    assertNull(bridge.createAccessibilityNodeInfo(0));
   }
 
   /** Keeps referenced nodes out of hit testing until their geometry update arrives. */

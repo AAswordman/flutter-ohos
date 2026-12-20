@@ -47,7 +47,66 @@ Widget primaryScrollControllerBoilerplate({
   );
 }
 
+class _CountingPainter extends CustomPainter {
+  int paints = 0;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    paints += 1;
+    canvas.drawRect(Offset.zero & size, Paint());
+  }
+
+  @override
+  bool shouldRepaint(_CountingPainter oldDelegate) => true;
+}
+
 void main() {
+  testWidgets('scrolling retains unchanged paint, but content updates repaint', (
+    WidgetTester tester,
+  ) async {
+    final controller = ScrollController();
+    addTearDown(controller.dispose);
+    const key = ValueKey<String>('drawing');
+    final painter = _CountingPainter();
+    Widget build(double height) => SingleChildScrollView(
+      controller: controller,
+      child: CustomPaint(key: key, painter: painter, size: Size(800, height)),
+    );
+
+    await tester.pumpWidget(build(2000));
+    final RenderBox content = tester.renderObject<RenderBox>(find.byKey(key));
+    final RenderObject layer = content.parent!;
+    expect(layer.isRepaintBoundary, isTrue);
+    expect(painter.paints, 1);
+    controller.jumpTo(100);
+    await tester.pump();
+    expect(content.localToGlobal(Offset.zero), const Offset(0, -100));
+    expect(painter.paints, 1);
+    content.markNeedsPaint();
+    await tester.pump();
+    expect(painter.paints, 2);
+
+    await tester.pumpWidget(build(100));
+    expect(layer.isRepaintBoundary, isFalse);
+    expect(content.localToGlobal(Offset.zero), Offset.zero);
+    await tester.pumpWidget(build(2000));
+    expect(layer.isRepaintBoundary, isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a child with a repaint boundary does not need a second content layer', (
+    WidgetTester tester,
+  ) async {
+    const key = ValueKey<String>('content');
+    await tester.pumpWidget(
+      const SingleChildScrollView(
+        child: RepaintBoundary(key: key, child: SizedBox(height: 2000)),
+      ),
+    );
+    final RenderObject content = tester.renderObject(find.byKey(key));
+    expect(content.parent!.isRepaintBoundary, isFalse);
+  });
+
   testWidgets('SingleChildScrollView overflow and clipRect test', (WidgetTester tester) async {
     // the test widowSize is Size(800.0, 600.0)
     await tester.pumpWidget(

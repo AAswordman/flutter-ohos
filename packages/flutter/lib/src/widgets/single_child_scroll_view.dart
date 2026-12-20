@@ -271,7 +271,7 @@ class SingleChildScrollView extends StatelessWidget {
           axisDirection: axisDirection,
           offset: offset,
           clipBehavior: clipBehavior,
-          child: contents,
+          child: contents == null ? null : _ScrollContent(child: contents),
         );
       },
     );
@@ -300,6 +300,30 @@ class SingleChildScrollView extends StatelessWidget {
         // PrimaryScrollController
         ? PrimaryScrollController.none(child: scrollable)
         : scrollable;
+  }
+}
+
+// A scroll changes the position of the content, not its display list. Keep
+// the child layer only while the content overflows, without rebuilding the
+// widget subtree when the viewport changes size.
+class _ScrollContent extends SingleChildRenderObjectWidget {
+  const _ScrollContent({required super.child});
+
+  @override
+  _RenderScrollContent createRenderObject(BuildContext context) => _RenderScrollContent();
+}
+
+class _RenderScrollContent extends RenderProxyBox {
+  @override
+  bool get isRepaintBoundary => _retainLayer;
+  bool _retainLayer = false;
+
+  void updateRetention(bool value) {
+    if (_retainLayer == value) {
+      return;
+    }
+    _retainLayer = value;
+    markNeedsCompositingBitsUpdate();
   }
 }
 
@@ -501,6 +525,8 @@ class _RenderSingleChildViewport extends RenderBox
     } else {
       child!.layout(_getInnerConstraints(constraints), parentUsesSize: true);
       size = constraints.constrain(child!.size);
+      final content = child! as _RenderScrollContent;
+      content.updateRetention(_maxScrollExtent > 0 && !content.child!.isRepaintBoundary);
     }
 
     if (offset.hasPixels) {

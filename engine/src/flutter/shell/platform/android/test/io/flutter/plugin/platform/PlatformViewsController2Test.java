@@ -16,6 +16,7 @@ import android.media.Image;
 import android.util.SparseArray;
 import android.view.MotionEvent;
 import android.view.Surface;
+import android.view.SurfaceControl;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
@@ -60,6 +61,41 @@ import org.robolectric.shadows.ShadowSurfaceView;
 
 @RunWith(AndroidJUnit4.class)
 public class PlatformViewsController2Test {
+  @Test
+  @Config(sdk = 34)
+  public void emptyFramePreservesOrderAndOnlyAppliedTransactionsAreReused() {
+    final PlatformViewsController2 controller = new PlatformViewsController2();
+    controller.swapTransactions();
+    SurfaceControl.Transaction first = controller.createTransaction();
+    controller.swapTransactions();
+    controller.applyTransactions(); // Consume only the empty frame.
+    SurfaceControl.Transaction second = controller.createTransaction();
+    assertNotSame(first, second);
+    controller.swapTransactions();
+    controller.applyTransactions();
+    assertSame(first, controller.createTransaction());
+    controller.swapTransactions();
+    controller.applyTransactions();
+    controller.applyTransactions();
+    controller.onDetachedFromJNI();
+    assertNotSame(second, controller.createTransaction());
+    controller.swapTransactions();
+    controller.applyTransactions();
+    controller.onDetachedFromJNI();
+  }
+
+  @Test
+  @Config(sdk = 34)
+  public void platformLayerFrameDoesNotReturnItsTransactionToTheRasterThread() {
+    final PlatformViewsController2 controller = new PlatformViewsController2();
+    SurfaceControl.Transaction frame = controller.createTransaction();
+    controller.swapTransactions();
+    controller.onEndFrame();
+    assertNotSame(frame, controller.createTransaction());
+    controller.swapTransactions();
+    controller.onEndFrame();
+  }
+
   /** Native child layout is retained across position changes and updated on resize. */
   @Test
   @Config(shadows = {ShadowFlutterJNI.class, ShadowPlatformTaskQueue.class})
