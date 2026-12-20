@@ -2,6 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <mutex>
 #include <type_traits>
 
 #include "flutter/display_list/display_list.h"
@@ -14,6 +15,51 @@ namespace flutter {
 const SaveLayerOptions SaveLayerOptions::kNoAttributes = SaveLayerOptions();
 const SaveLayerOptions SaveLayerOptions::kWithAttributes =
     kNoAttributes.with_renders_with_attributes();
+
+// A retained list can be visited by both Impeller passes and by successive
+// frames at different scroll offsets. The same ordered R-tree hits imply the
+// same op stream, including all save/restore and paint dependencies.
+struct DisplayList::DispatchCache {
+  struct Entry {
+    DlRect cull;
+    std::vector<int> hits;
+    std::vector<DlIndex> ops;
+  };
+
+  std::shared_ptr<const Entry> Lookup(const DisplayList& list,
+                                      const DlRect& cull) {
+    std::shared_ptr<const Entry> previous;
+    {
+      std::scoped_lock lock(mutex);
+      previous = last;
+    }
+    if (previous && previous->cull == cull) {
+      return previous;
+    }
+    std::vector<int> hits;
+    list.rtree_->search(cull, &hits);
+    if (previous && previous->hits == hits) {
+      return previous;
+    }
+    auto next = std::make_shared<Entry>();
+    next->cull = cull;
+    next->hits = std::move(hits);
+    list.RTreeResultsToIndexVector(next->ops, next->hits);
+
+    // Retain at most one small selection. Never hold a lock across callbacks
+    // into receivers, which may recursively dispatch other lists.
+    const size_t bytes = next->hits.capacity() * sizeof(int) +
+                         next->ops.capacity() * sizeof(DlIndex);
+    if (bytes <= 64 * 1024 && bytes <= list.storage_.size() / 4) {
+      std::scoped_lock lock(mutex);
+      last = next;
+    }
+    return next;
+  }
+
+  std::mutex mutex;
+  std::shared_ptr<const Entry> last;
+};
 
 DisplayList::DisplayList()
     : op_count_(0),
@@ -59,7 +105,10 @@ DisplayList::DisplayList(DisplayListStorage&& storage,
       root_has_backdrop_filter_(root_has_backdrop_filter),
       root_is_unbounded_(root_is_unbounded),
       max_root_blend_mode_(max_root_blend_mode),
-      rtree_(std::move(rtree)) {
+      rtree_(std::move(rtree)),
+      dispatch_cache_(rtree_ && offsets_.size() >= 128
+                          ? std::make_unique<DispatchCache>()
+                          : nullptr) {
   FML_DCHECK(storage_.capacity() == storage_.size());
 }
 
@@ -199,10 +248,16 @@ void DisplayList::Dispatch(DlOpReceiver& receiver,
   if (!has_rtree() || cull_rect.Contains(GetBounds())) {
     Dispatch(receiver);
   } else {
-    auto op_indices = GetCulledIndices(cull_rect);
-    const uint8_t* base = storage_.base();
-    for (DlIndex index : op_indices) {
-      DispatchOneOp(receiver, base + offsets_[index]);
+    auto dispatch = [&](const std::vector<DlIndex>& indices) {
+      const uint8_t* base = storage_.base();
+      for (DlIndex index : indices) {
+        DispatchOneOp(receiver, base + offsets_[index]);
+      }
+    };
+    if (dispatch_cache_) {
+      dispatch(dispatch_cache_->Lookup(*this, cull_rect)->ops);
+    } else {
+      dispatch(GetCulledIndices(cull_rect));
     }
   }
 }

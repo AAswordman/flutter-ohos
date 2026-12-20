@@ -272,7 +272,7 @@ public class AccessibilityBridge extends AccessibilityNodeProvider {
 
   // Match ViewRootImpl's recurring subtree notification interval. The corresponding
   // ViewConfiguration accessor is not part of the public Android SDK.
-  private static final long SUBTREE_EVENT_INTERVAL_MS = 100;
+  private static final long RECURRING_EVENT_INTERVAL_MS = 100;
   private long nextSubtreeEventTime;
   private boolean subtreeEventPending;
   private final Runnable sendPendingSubtreeEvent = this::dispatchRootChange;
@@ -419,6 +419,7 @@ public class AccessibilityBridge extends AccessibilityNodeProvider {
                 accessibilityChannel.onAndroidAccessibilityEnabled();
               } else {
                 cancelRootChange();
+                cancelScrollEvents();
                 setAccessibleNavigation(false);
                 accessibilityChannel.onAndroidAccessibilityDisabled();
               }
@@ -611,6 +612,7 @@ public class AccessibilityBridge extends AccessibilityNodeProvider {
   public void release() {
     isReleased = true;
     cancelRootChange();
+    cancelScrollEvents();
     platformViewsAccessibilityDelegate.detachAccessibilityBridge();
     setOnAccessibilityChangeListener(null);
     accessibilityManager.removeAccessibilityStateChangeListener(accessibilityStateChangeListener);
@@ -1840,6 +1842,9 @@ public class AccessibilityBridge extends AccessibilityNodeProvider {
       SemanticsNode semanticsNode = getOrCreateSemanticsNode(id);
       semanticsNode.updateWith(buffer, strings, stringAttributeArgs);
       if (semanticsNode.hasFlag(Flag.IS_HIDDEN)) {
+        if (semanticsNode.scrollEvent != null) {
+          semanticsNode.scrollEvent.cancel();
+        }
         continue;
       }
       if (semanticsNode.hasFlag(Flag.IS_FOCUSED)) {
@@ -1867,68 +1872,10 @@ public class AccessibilityBridge extends AccessibilityNodeProvider {
 
     for (SemanticsNode object : updated) {
       if (object.didScroll()) {
-        AccessibilityEvent event =
-            obtainAccessibilityEvent(object.id, AccessibilityEvent.TYPE_VIEW_SCROLLED);
-
-        // Android doesn't support unbound scrolling. So we pretend there is a large
-        // bound (SCROLL_EXTENT_FOR_INFINITY), which you can never reach.
-        float position = object.scrollPosition;
-        float max = object.scrollExtentMax;
-        if (Float.isInfinite(object.scrollExtentMax)) {
-          max = SCROLL_EXTENT_FOR_INFINITY;
-          if (position > SCROLL_POSITION_CAP_FOR_INFINITY) {
-            position = SCROLL_POSITION_CAP_FOR_INFINITY;
-          }
+        if (object.scrollEvent == null) {
+          object.scrollEvent = new ScrollEvent(object);
         }
-        if (Float.isInfinite(object.scrollExtentMin)) {
-          max += SCROLL_EXTENT_FOR_INFINITY;
-          if (position < -SCROLL_POSITION_CAP_FOR_INFINITY) {
-            position = -SCROLL_POSITION_CAP_FOR_INFINITY;
-          }
-          position += SCROLL_EXTENT_FOR_INFINITY;
-        } else {
-          max -= object.scrollExtentMin;
-          position -= object.scrollExtentMin;
-        }
-
-        if (object.hadAction(Action.SCROLL_UP) || object.hadAction(Action.SCROLL_DOWN)) {
-          event.setScrollY((int) position);
-          event.setMaxScrollY((int) max);
-        } else if (object.hadAction(Action.SCROLL_LEFT) || object.hadAction(Action.SCROLL_RIGHT)) {
-          event.setScrollX((int) position);
-          event.setMaxScrollX((int) max);
-        }
-        if (object.scrollChildren > 0) {
-          // We don't need to add 1 to the scroll index because TalkBack does this automagically.
-          event.setItemCount(object.scrollChildren);
-          event.setFromIndex(object.scrollIndex);
-          int visibleChildren = 0;
-          // handle hidden children at the beginning and end of the list.
-          for (SemanticsNode child : object.childrenInHitTestOrder) {
-            if (!child.hasFlag(Flag.IS_HIDDEN)) {
-              visibleChildren += 1;
-            }
-          }
-          if (BuildConfig.DEBUG) {
-            if (object.scrollIndex + visibleChildren > object.scrollChildren) {
-              Log.e(TAG, "Scroll index is out of bounds.");
-            }
-
-            if (object.childrenInHitTestOrder.isEmpty()) {
-              Log.e(TAG, "Had scrollChildren but no childrenInHitTestOrder");
-            }
-          }
-          // The setToIndex should be the index of the last visible child. Because we counted all
-          // children, including the first index we need to subtract one.
-          //
-          //   [0, 1, 2, 3, 4, 5]
-          //    ^     ^
-          // In the example above where 0 is the first visible index and 2 is the last, we will
-          // count 3 total visible children. We then subtract one to get the correct last visible
-          // index of 2.
-          event.setToIndex(object.scrollIndex + visibleChildren - 1);
-        }
-        sendAccessibilityEvent(event);
+        object.scrollEvent.schedule();
       }
       if (object.hasFlag(Flag.IS_LIVE_REGION) && object.didChangeLabel()) {
         sendWindowContentChangeEvent(object.id);
@@ -2045,6 +1992,132 @@ public class AccessibilityBridge extends AccessibilityNodeProvider {
   }
 
   /** Merge recurring root invalidations without delaying targeted accessibility events. */
+  // Keep the tree current on every update. Only the notification is delayed,
+  // independently for each scroll source, as in Android View.
+  private final class ScrollEvent implements Runnable {
+    private final SemanticsNode node;
+    private boolean vertical;
+    private boolean horizontal;
+    private boolean pending;
+    private long nextTime;
+
+    ScrollEvent(SemanticsNode node) {
+      this.node = node;
+    }
+
+    void schedule() {
+      // The final update at an edge may no longer expose the scroll action.
+      vertical = node.hadAction(Action.SCROLL_UP) || node.hadAction(Action.SCROLL_DOWN);
+      horizontal = node.hadAction(Action.SCROLL_LEFT) || node.hadAction(Action.SCROLL_RIGHT);
+      if (pending) {
+        return;
+      }
+      pending = true;
+      long delay = nextTime - SystemClock.uptimeMillis();
+      if (delay <= 0 || !rootAccessibilityView.postDelayed(this, delay)) {
+        run();
+      }
+    }
+
+    @Override
+    public void run() {
+      if (!pending) {
+        return;
+      }
+      pending = false;
+      if (isReleased
+          || !accessibilityManager.isEnabled()
+          || rootAccessibilityView.getParent() == null
+          || node.hasFlag(Flag.IS_HIDDEN)
+          || Float.isNaN(node.scrollPosition)) {
+        return;
+      }
+      nextTime = SystemClock.uptimeMillis() + RECURRING_EVENT_INTERVAL_MS;
+      sendScrollEvent(node, vertical, horizontal);
+    }
+
+    void cancel() {
+      if (pending) {
+        rootAccessibilityView.removeCallbacks(this);
+        pending = false;
+      }
+      nextTime = 0;
+    }
+  }
+
+  private void sendScrollEvent(SemanticsNode object, boolean vertical, boolean horizontal) {
+    AccessibilityEvent event =
+        obtainAccessibilityEvent(object.id, AccessibilityEvent.TYPE_VIEW_SCROLLED);
+
+    // Android doesn't support unbound scrolling. So we pretend there is a large
+    // bound (SCROLL_EXTENT_FOR_INFINITY), which you can never reach.
+    float position = object.scrollPosition;
+    float max = object.scrollExtentMax;
+    if (Float.isInfinite(object.scrollExtentMax)) {
+      max = SCROLL_EXTENT_FOR_INFINITY;
+      if (position > SCROLL_POSITION_CAP_FOR_INFINITY) {
+        position = SCROLL_POSITION_CAP_FOR_INFINITY;
+      }
+    }
+    if (Float.isInfinite(object.scrollExtentMin)) {
+      max += SCROLL_EXTENT_FOR_INFINITY;
+      if (position < -SCROLL_POSITION_CAP_FOR_INFINITY) {
+        position = -SCROLL_POSITION_CAP_FOR_INFINITY;
+      }
+      position += SCROLL_EXTENT_FOR_INFINITY;
+    } else {
+      max -= object.scrollExtentMin;
+      position -= object.scrollExtentMin;
+    }
+
+    if (vertical) {
+      event.setScrollY((int) position);
+      event.setMaxScrollY((int) max);
+    } else if (horizontal) {
+      event.setScrollX((int) position);
+      event.setMaxScrollX((int) max);
+    }
+    if (object.scrollChildren > 0) {
+      // We don't need to add 1 to the scroll index because TalkBack does this automagically.
+      event.setItemCount(object.scrollChildren);
+      event.setFromIndex(object.scrollIndex);
+      int visibleChildren = 0;
+      // handle hidden children at the beginning and end of the list.
+      for (SemanticsNode child : object.childrenInHitTestOrder) {
+        if (!child.hasFlag(Flag.IS_HIDDEN)) {
+          visibleChildren += 1;
+        }
+      }
+      if (BuildConfig.DEBUG) {
+        if (object.scrollIndex + visibleChildren > object.scrollChildren) {
+          Log.e(TAG, "Scroll index is out of bounds.");
+        }
+
+        if (object.childrenInHitTestOrder.isEmpty()) {
+          Log.e(TAG, "Had scrollChildren but no childrenInHitTestOrder");
+        }
+      }
+      // The setToIndex should be the index of the last visible child. Because we counted all
+      // children, including the first index we need to subtract one.
+      //
+      //   [0, 1, 2, 3, 4, 5]
+      //    ^     ^
+      // In the example above where 0 is the first visible index and 2 is the last, we will
+      // count 3 total visible children. We then subtract one to get the correct last visible
+      // index of 2.
+      event.setToIndex(object.scrollIndex + visibleChildren - 1);
+    }
+    sendAccessibilityEvent(event);
+  }
+
+  private void cancelScrollEvents() {
+    for (SemanticsNode node : flutterSemanticsTree.values()) {
+      if (node.scrollEvent != null) {
+        node.scrollEvent.cancel();
+      }
+    }
+  }
+
   private void notifyRootChange() {
     if (subtreeEventPending || isReleased || !accessibilityManager.isEnabled()) {
       return;
@@ -2064,7 +2137,7 @@ public class AccessibilityBridge extends AccessibilityNodeProvider {
   private void dispatchRootChange() {
     subtreeEventPending = false;
     if (!isReleased && rootAccessibilityView.getParent() != null) {
-      nextSubtreeEventTime = SystemClock.uptimeMillis() + SUBTREE_EVENT_INTERVAL_MS;
+      nextSubtreeEventTime = SystemClock.uptimeMillis() + RECURRING_EVENT_INTERVAL_MS;
       sendWindowContentChangeEvent(ROOT_NODE_ID);
     }
   }
@@ -2246,6 +2319,9 @@ public class AccessibilityBridge extends AccessibilityNodeProvider {
    * semantics tree.
    */
   private void willRemoveSemanticsNode(SemanticsNode semanticsNodeToBeRemoved) {
+    if (semanticsNodeToBeRemoved.scrollEvent != null) {
+      semanticsNodeToBeRemoved.scrollEvent.cancel();
+    }
     if (BuildConfig.DEBUG) {
       if (!flutterSemanticsTree.containsKey(semanticsNodeToBeRemoved.id)) {
         Log.e(TAG, "Attempted to remove a node that is not in the tree.");
@@ -2312,6 +2388,7 @@ public class AccessibilityBridge extends AccessibilityNodeProvider {
    */
   public void reset() {
     cancelRootChange();
+    cancelScrollEvents();
     flutterSemanticsTree.clear();
     if (accessibilityFocusedSemanticsNode != null) {
       sendAccessibilityEvent(
@@ -2574,6 +2651,7 @@ public class AccessibilityBridge extends AccessibilityNodeProvider {
 
     private boolean hadPreviousConfig = false;
     private long previousFlags;
+    @Nullable private ScrollEvent scrollEvent;
     private int previousActions;
     private int previousTextSelectionBase;
     private int previousTextSelectionExtent;

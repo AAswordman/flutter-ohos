@@ -79,6 +79,60 @@ void main() {
     }
   });
 
+  testWidgets('scrolling visits only the two clip windows and reindexes after layout', (
+    WidgetTester tester,
+  ) async {
+    final controller = ScrollController();
+    addTearDown(controller.dispose);
+    Widget build(double firstHeight) => Directionality(
+      textDirection: TextDirection.ltr,
+      child: SingleChildScrollView(
+        controller: controller,
+        child: Column(
+          children: <Widget>[
+            for (int i = 0; i < 100; i++)
+              SizedBox(
+                height: i == 0 ? firstHeight : 100,
+                child: _GeometryProbe(child: Text('Row $i')),
+              ),
+          ],
+        ),
+      ),
+    );
+
+    await tester.pumpWidget(build(100));
+    final List<_ProbeBox> rows = tester
+        .renderObjectList<_ProbeBox>(find.byType(_GeometryProbe))
+        .toList();
+    SemanticsNode row(int i) => rows[i].child!.debugSemantics!;
+    final int id = row(80).id;
+    controller.jumpTo(10);
+    await tester.pump();
+    for (final box in rows) {
+      box.transformQueries = 0;
+    }
+    controller.jumpTo(8000);
+    await tester.pump();
+    expect(row(0).flagsCollection.isHidden, isTrue);
+    expect(row(80).flagsCollection.isHidden, isFalse);
+    expect(row(80).id, id);
+    expect(rows[40].transformQueries, 0);
+    expect(rows[99].transformQueries, 0);
+
+    controller.jumpTo(100);
+    await tester.pump();
+    expect(row(1).flagsCollection.isHidden, isFalse);
+    expect(row(80).flagsCollection.isHidden, isTrue);
+    controller.jumpTo(8100);
+    await tester.pumpWidget(build(1100));
+    expect(row(71).flagsCollection.isHidden, isFalse);
+    expect(row(80).flagsCollection.isHidden, isTrue);
+    controller.jumpTo(9000);
+    await tester.pump();
+    expect(row(80).flagsCollection.isHidden, isFalse);
+    expect(row(71).flagsCollection.isHidden, isTrue);
+  });
+
   testWidgets('dirty descendants update within unchanged parent bounds', (
     WidgetTester tester,
   ) async {

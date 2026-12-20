@@ -5586,6 +5586,7 @@ class _RenderObjectSemantics extends _SemanticsFragment with DiagnosticableTreeM
 
   _SemanticsParentData? parentData;
   _SemanticsGeometry? _lastGeometry;
+  _SemanticsClipIndex? _clipIndex;
   bool _geometryIsDirty = true;
 
   /// Exposes geometry only after it has been validated for the current tree.
@@ -5593,6 +5594,9 @@ class _RenderObjectSemantics extends _SemanticsFragment with DiagnosticableTreeM
 
   /// Retains the last geometry for comparison while invalidating its use.
   set geometry(_SemanticsGeometry? value) {
+    if (value == null) {
+      parentInSemanticsTree?._clipIndex = null;
+    }
     _geometryIsDirty = value == null;
     if (value != null) {
       _lastGeometry = value;
@@ -5847,6 +5851,7 @@ class _RenderObjectSemantics extends _SemanticsFragment with DiagnosticableTreeM
 
     // Construct tree for nodes that will form semantics nodes.
     final Set<_RenderObjectSemantics> oldChildren = _childrenInSemanticsTree.toSet();
+    _clipIndex = null;
     _childrenInSemanticsTree.clear();
     if (!contributesToSemanticsTree) {
       return;
@@ -6119,21 +6124,29 @@ class _RenderObjectSemantics extends _SemanticsFragment with DiagnosticableTreeM
     _updateChildGeometry(onlyDirtyChildren: true);
   }
 
-  void _updateChildGeometry({bool onlyDirtyChildren = false}) {
-    assert(geometry != null);
-    final _SemanticsGeometry parentGeometry = geometry!;
-    for (final _RenderObjectSemantics child in _childrenInSemanticsTree) {
-      if (onlyDirtyChildren && !child.geometryDirty) {
-        continue;
-      }
-      final _SemanticsGeometry childGeometry = _SemanticsGeometry.computeChildGeometry(
+  void _updateChild(_RenderObjectSemantics child, _SemanticsGeometry parentGeometry) {
+    child._updateGeometry(
+      newGeometry: _SemanticsGeometry.computeChildGeometry(
         parentPaintClipRect: parentGeometry.paintClipRect,
         parentSemanticsClipRect: parentGeometry.semanticsClipRect,
         parentTransform: null,
         parent: this,
         child: child,
-      );
-      child._updateGeometry(newGeometry: childGeometry);
+      ),
+    );
+  }
+
+  void _updateChildGeometry({bool onlyDirtyChildren = false}) {
+    assert(geometry != null);
+    if (_childrenInSemanticsTree.isEmpty && siblingMergeGroups.isEmpty) {
+      return;
+    }
+    final _SemanticsGeometry parentGeometry = geometry!;
+    for (final _RenderObjectSemantics child in _childrenInSemanticsTree) {
+      if (!onlyDirtyChildren || child.geometryDirty) {
+        _clipIndex = null;
+        _updateChild(child, parentGeometry);
+      }
     }
     for (final _RenderObjectSemantics explicitSiblingChild in _getExplicitSiblingChildren()) {
       if (onlyDirtyChildren && !explicitSiblingChild.geometryDirty) {
@@ -6220,6 +6233,31 @@ class _RenderObjectSemantics extends _SemanticsFragment with DiagnosticableTreeM
         // Explicitly dirty children must still be resolved in this pass.
         _updateChildGeometry(onlyDirtyChildren: true);
         return;
+      }
+
+      // Both windows matter: nodes leaving the viewport must become hidden,
+      // including after jumps that skip several screenfuls.
+      final Rect? before = currentGeometry.paintClipRect;
+      final Rect? after = newGeometry.paintClipRect;
+      if (before != null &&
+          after != null &&
+          before != after &&
+          !currentGeometry.hidden &&
+          !newGeometry.hidden &&
+          currentGeometry.transform != newGeometry.transform &&
+          currentGeometry.semanticsClipRect == newGeometry.semanticsClipRect &&
+          _childrenInSemanticsTree.length >= 16 &&
+          siblingMergeGroups.isEmpty) {
+        final _SemanticsClipIndex? index = _clipIndex ??= _SemanticsClipIndex.build(
+          _childrenInSemanticsTree,
+          vertical: before.top != after.top,
+        );
+        if (index != null) {
+          index.visit(before, after, (int i) {
+            _updateChild(_childrenInSemanticsTree[i], newGeometry);
+          });
+          return;
+        }
       }
     }
     _updateChildGeometry();
@@ -6492,6 +6530,8 @@ class _RenderObjectSemantics extends _SemanticsFragment with DiagnosticableTreeM
 
   /// The [renderObject]'s semantics information has changed.
   void markNeedsUpdate() {
+    _clipIndex = null;
+    parentInSemanticsTree?._clipIndex = null;
     renderObject.owner!._nodesNeedingSemanticsGeometryUpdate.add(renderObject);
     final SemanticsNode? producedSemanticsNode = cachedSemanticsNode;
     // Dirty the semantics tree starting at `this` until we have reached a
@@ -6600,6 +6640,7 @@ class _RenderObjectSemantics extends _SemanticsFragment with DiagnosticableTreeM
     _containsIncompleteFragment = false;
     mergeUp.clear();
     siblingMergeGroups.clear();
+    _clipIndex = null;
     _childrenInSemanticsTree.clear();
     semanticsNodes.clear();
     configProvider.clear();
@@ -6670,6 +6711,83 @@ void debugDumpRenderObjectSemanticsTree() {
 
 String _debugCollectRenderObjectSemanticsTrees(RenderObject root) {
   return root._semantics.toStringDeep();
+}
+
+// Content-local intervals of ordered leaf nodes. A changing paint clip can
+// only affect items intersecting the previous or current window. Do not use
+// clipped node rects here: they can shrink to a sliver at the viewport edge.
+final class _SemanticsClipIndex {
+  _SemanticsClipIndex(this._vertical);
+
+  final bool _vertical;
+  final List<double> _starts = <double>[];
+  final List<double> _ends = <double>[];
+
+  double _start(Rect rect) => _vertical ? rect.top : rect.left;
+  double _end(Rect rect) => _vertical ? rect.bottom : rect.right;
+
+  static _SemanticsClipIndex? build(
+    List<_RenderObjectSemantics> children, {
+    required bool vertical,
+  }) {
+    final index = _SemanticsClipIndex(vertical);
+    for (final child in children) {
+      final _SemanticsGeometry? geometry = child.geometry;
+      if (geometry == null ||
+          !child.built ||
+          child._childrenInSemanticsTree.isNotEmpty ||
+          child.siblingMergeGroups.isNotEmpty ||
+          child.semanticsNodes.length != 1 ||
+          child.semanticsNodes.single.isPartOfNodeMerging) {
+        return null;
+      }
+      final Offset? shift = MatrixUtils.getAsTranslation(geometry.transform);
+      if (shift == null) {
+        return null;
+      }
+      final Rect bounds = child.renderObject.semanticBounds.shift(shift);
+      final double start = index._start(bounds);
+      final double end = index._end(bounds);
+      if (!bounds.isFinite ||
+          bounds.isEmpty ||
+          (index._ends.isNotEmpty && (start < index._starts.last || end < index._ends.last))) {
+        return null;
+      }
+      index._starts.add(start);
+      index._ends.add(end);
+    }
+    return index;
+  }
+
+  void visit(Rect before, Rect after, ValueChanged<int> update) {
+    var visited = 0;
+    void visitWindow(Rect clip) {
+      final double start = _start(clip);
+      final double end = _end(clip);
+      var low = visited;
+      int high = _ends.length;
+      while (low < high) {
+        final int mid = (low + high) ~/ 2;
+        if (_ends[mid] < start) {
+          low = mid + 1;
+        } else {
+          high = mid;
+        }
+      }
+      while (low < _starts.length && _starts[low] <= end) {
+        update(low++);
+      }
+      visited = low;
+    }
+
+    if (_start(before) < _start(after)) {
+      visitWindow(before);
+      visitWindow(after);
+    } else {
+      visitWindow(after);
+      visitWindow(before);
+    }
+  }
 }
 
 /// Helper class that keeps track of the geometry of a [SemanticsNode].
@@ -6774,14 +6892,22 @@ final class _SemanticsGeometry {
     paintClipRect = _intersectRects(paintClipRect, parentPaintClipRect);
 
     if (paintClipRect != null || semanticsClipRect != null) {
-      final Matrix4 inverted = transform.clone();
-      final hasInverse = inverted.invert() != 0.0;
-      semanticsClipRect = hasInverse
-          ? _transformRect(semanticsClipRect, inverted, MatrixUtils.transformRect)
-          : null;
-      paintClipRect = hasInverse
-          ? _transformRect(paintClipRect, inverted, MatrixUtils.transformRect)
-          : null;
+      // Most viewport descendants only translate. Map both clips back into
+      // the child's coordinates without copying and inverting a 4x4 matrix.
+      final Offset? translation = MatrixUtils.getAsTranslation(transform);
+      if (translation != null) {
+        semanticsClipRect = _translateClip(semanticsClipRect, translation);
+        paintClipRect = _translateClip(paintClipRect, translation);
+      } else {
+        final Matrix4 inverted = transform.clone();
+        final hasInverse = inverted.invert() != 0.0;
+        semanticsClipRect = hasInverse
+            ? _transformRect(semanticsClipRect, inverted, MatrixUtils.transformRect)
+            : null;
+        paintClipRect = hasInverse
+            ? _transformRect(paintClipRect, inverted, MatrixUtils.transformRect)
+            : null;
+      }
     }
 
     if (parentTransform != null) {
@@ -6807,6 +6933,13 @@ final class _SemanticsGeometry {
       rect: rect,
       hidden: isRectHidden,
     );
+  }
+
+  static Rect? _translateClip(Rect? clip, Offset translation) {
+    if (clip == null || clip.isEmpty) {
+      return clip == null ? null : Rect.zero;
+    }
+    return clip.translate(-translation.dx, -translation.dy);
   }
 
   /// From parent to child coordinate system.

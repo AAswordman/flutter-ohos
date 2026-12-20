@@ -62,6 +62,14 @@ std::optional<GLuint> DeviceBufferGLES::GetHandle() const {
   }
 }
 
+std::optional<GLuint> DeviceBufferGLES::GetUploadedUniformBufferHandle() const {
+  if ((!initialized_ || dirty_range_.has_value()) &&
+      !BindAndUploadDataIfNecessary(BindingType::kUniformBuffer)) {
+    return std::nullopt;
+  }
+  return GetHandle();
+}
+
 void DeviceBufferGLES::Flush(std::optional<Range> range) const {
   if (!range.has_value()) {
     dirty_range_ = Range{
@@ -87,7 +95,12 @@ static GLenum ToTarget(DeviceBufferGLES::BindingType type) {
   FML_UNREACHABLE();
 }
 
-bool DeviceBufferGLES::BindAndUploadDataIfNecessary(BindingType type) const {
+bool DeviceBufferGLES::BindAndUploadDataIfNecessary(
+    BindingType type,
+    const DeviceBufferGLES* bound) const {
+  if (this == bound && initialized_ && !dirty_range_) {
+    return true;
+  }
   if (!reactor_) {
     return false;
   }

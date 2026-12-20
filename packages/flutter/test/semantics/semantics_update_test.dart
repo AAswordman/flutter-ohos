@@ -264,6 +264,46 @@ void main() {
     SemanticsUpdateBuilderSpy.observations.clear();
     handle.dispose();
   }, skip: kIsWeb); // intended: the web engine handles the transform calculation itself.
+
+  testWidgets('scrolling only sends changed content and visibility to the engine', (
+    WidgetTester tester,
+  ) async {
+    final controller = ScrollController();
+    addTearDown(controller.dispose);
+    final Map<int, SemanticsNodeUpdateObservation> observations =
+        SemanticsUpdateBuilderSpy.observations;
+    addTearDown(observations.clear);
+    Widget build(String last) => Directionality(
+      textDirection: TextDirection.ltr,
+      child: SingleChildScrollView(
+        controller: controller,
+        child: Column(
+          children: <Widget>[
+            for (int i = 0; i < 20; i += 1)
+              SizedBox(height: 100, child: Text(i == 19 ? last : 'Tile $i')),
+          ],
+        ),
+      ),
+    );
+
+    observations.clear();
+    await tester.pumpWidget(build('Last'));
+    final int lastId = observations.keys.singleWhere((int id) => observations[id]!.label == 'Last');
+    observations.clear();
+    controller.jumpTo(100);
+    await tester.pump();
+    final Iterable<String> labels = observations.values.map(
+      (SemanticsNodeUpdateObservation n) => n.label,
+    );
+    expect(labels, containsAll(<String>['Tile 0', 'Tile 6']));
+    expect(labels, isNot(contains('Tile 3')));
+    expect(observations, isNot(contains(lastId)));
+
+    observations.clear();
+    controller.jumpTo(1400);
+    await tester.pumpWidget(build('Changed'));
+    expect(observations[lastId]!.label, 'Changed');
+  });
 }
 
 class SemanticsUpdateTestBinding extends AutomatedTestWidgetsFlutterBinding {

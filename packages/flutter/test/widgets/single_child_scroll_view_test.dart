@@ -371,6 +371,52 @@ void main() {
     expect(innerScrollable.controller, isNull);
   });
 
+  testWidgets('scroll semantics follow overflow independently of paint retention', (
+    WidgetTester tester,
+  ) async {
+    final semantics = SemanticsTester(tester);
+    final controller = ScrollController();
+    addTearDown(controller.dispose);
+    Widget build(double gap) => Directionality(
+      textDirection: TextDirection.ltr,
+      child: SingleChildScrollView(
+        controller: controller,
+        scrollDirection: Axis.horizontal,
+        reverse: true,
+        child: RepaintBoundary(
+          child: Row(
+            children: <Widget>[
+              const Text('First'),
+              SizedBox(width: gap),
+              const Text('Last'),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    await tester.pumpWidget(build(10));
+    final SemanticsNode scroll = semantics.nodesWith(label: 'First').single.parent!;
+    await tester.pumpWidget(build(1200));
+    final SemanticsNode first = semantics.nodesWith(label: 'First').single;
+    expect(first.parent!.parent, same(scroll));
+    expect(first.flagsCollection.isHidden, isTrue);
+    tester.binding.pipelineOwner.semanticsOwner!.performAction(
+      first.id,
+      SemanticsAction.showOnScreen,
+    );
+    await tester.pumpAndSettle();
+    expect(controller.offset, greaterThan(0));
+    expect(first.flagsCollection.isHidden, isFalse);
+    expect(semantics.nodesWith(label: 'Last').single.flagsCollection.isHidden, isTrue);
+
+    await tester.pumpWidget(build(10));
+    await tester.pumpAndSettle();
+    expect(semantics.nodesWith(label: 'First').single.parent, same(scroll));
+    expect(semantics.nodesWith(label: 'Last').single.flagsCollection.isHidden, isFalse);
+    semantics.dispose();
+  });
+
   testWidgets('SingleChildScrollView semantics', (WidgetTester tester) async {
     final semantics = SemanticsTester(tester);
     final controller = ScrollController();
@@ -390,7 +436,7 @@ void main() {
       ),
     );
 
-    List<TestSemantics> generateSemanticsChildren({int startHidden = -1, int endHidden = 30}) {
+    TestSemantics scrollContent({int startHidden = -1, int endHidden = 30}) {
       final children = <TestSemantics>[];
       for (var index = 0; index < 30; index += 1) {
         final bool isHidden = index <= startHidden || index >= endHidden;
@@ -402,7 +448,7 @@ void main() {
           ),
         );
       }
-      return children;
+      return TestSemantics(children: children);
     }
 
     expect(
@@ -413,7 +459,7 @@ void main() {
             TestSemantics(
               flags: <SemanticsFlag>[SemanticsFlag.hasImplicitScrolling],
               actions: <SemanticsAction>[SemanticsAction.scrollUp, SemanticsAction.scrollToOffset],
-              children: generateSemanticsChildren(endHidden: 3),
+              children: <TestSemantics>[scrollContent(endHidden: 3)],
             ),
           ],
         ),
@@ -438,7 +484,7 @@ void main() {
                 SemanticsAction.scrollDown,
                 SemanticsAction.scrollToOffset,
               ],
-              children: generateSemanticsChildren(startHidden: 14, endHidden: 18),
+              children: <TestSemantics>[scrollContent(startHidden: 14, endHidden: 18)],
             ),
           ],
         ),
@@ -462,7 +508,7 @@ void main() {
                 SemanticsAction.scrollDown,
                 SemanticsAction.scrollToOffset,
               ],
-              children: generateSemanticsChildren(startHidden: 26),
+              children: <TestSemantics>[scrollContent(startHidden: 26)],
             ),
           ],
         ),

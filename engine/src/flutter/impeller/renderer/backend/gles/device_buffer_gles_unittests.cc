@@ -2,6 +2,8 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <string_view>
+
 #include "flutter/testing/testing.h"  // IWYU pragma: keep
 #include "gtest/gtest.h"
 #include "impeller/renderer/backend/gles/device_buffer_gles.h"
@@ -29,7 +31,19 @@ TEST(DeviceBufferGLESTest, BindUniformData) {
 
   std::shared_ptr<MockGLES> mock_gled =
       MockGLES::Init(std::move(mock_gles_impl));
-  ProcTableGLES::Resolver resolver = kMockResolverGLES;
+  static int binds;
+  static int uploads;
+  binds = uploads = 0;
+  ProcTableGLES::Resolver resolver = [](const char* name) -> void* {
+    if (std::string_view(name) == "glBindBuffer") {
+      return reinterpret_cast<void*>(+[](GLenum, GLuint) { ++binds; });
+    }
+    if (std::string_view(name) == "glBufferSubData") {
+      return reinterpret_cast<void*>(
+          +[](GLenum, GLintptr, GLsizeiptr, const void*) { ++uploads; });
+    }
+    return kMockResolverGLES(name);
+  };
   auto proc_table = std::make_unique<ProcTableGLES>(resolver);
   auto worker = std::make_shared<TestWorker>();
   auto reactor = std::make_shared<ReactorGLES>(std::move(proc_table));
@@ -42,7 +56,26 @@ TEST(DeviceBufferGLESTest, BindUniformData) {
   EXPECT_FALSE(device_buffer.GetHandle().has_value());
   EXPECT_TRUE(device_buffer.BindAndUploadDataIfNecessary(
       DeviceBufferGLES::BindingType::kUniformBuffer));
-  EXPECT_TRUE(device_buffer.GetHandle().has_value());
+  ASSERT_TRUE(device_buffer.GetHandle().has_value());
+  EXPECT_EQ(device_buffer.GetUploadedUniformBufferHandle(),
+            device_buffer.GetHandle());
+  EXPECT_EQ(binds, 1);
+  device_buffer.Flush();
+  EXPECT_TRUE(device_buffer.GetUploadedUniformBufferHandle().has_value());
+  EXPECT_EQ(binds, 2);
+  EXPECT_EQ(uploads, 1);
+
+  using Binding = DeviceBufferGLES::BindingType;
+  ASSERT_TRUE(
+      device_buffer.BindAndUploadDataIfNecessary(Binding::kArrayBuffer));
+  EXPECT_TRUE(device_buffer.BindAndUploadDataIfNecessary(Binding::kArrayBuffer,
+                                                         &device_buffer));
+  EXPECT_EQ(binds, 3);
+  device_buffer.Flush();
+  EXPECT_TRUE(device_buffer.BindAndUploadDataIfNecessary(Binding::kArrayBuffer,
+                                                         &device_buffer));
+  EXPECT_EQ(binds, 4);
+  EXPECT_EQ(uploads, 2);
 }
 
 }  // namespace testing

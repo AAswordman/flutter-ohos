@@ -37,7 +37,14 @@ class DeviceBufferGLES final
     kUniformBuffer,
   };
 
-  [[nodiscard]] bool BindAndUploadDataIfNecessary(BindingType type) const;
+  // The optional binding is valid only within an uninterrupted render pass
+  // and for the same GL buffer target.
+  [[nodiscard]] bool BindAndUploadDataIfNecessary(
+      BindingType type,
+      const DeviceBufferGLES* bound = nullptr) const;
+
+  // For glBindBufferRange, which performs its own binding.
+  std::optional<GLuint> GetUploadedUniformBufferHandle() const;
 
   void Flush(std::optional<Range> range = std::nullopt) const override;
 

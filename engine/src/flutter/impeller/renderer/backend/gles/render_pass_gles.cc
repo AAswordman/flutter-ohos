@@ -165,7 +165,9 @@ struct RenderPassData {
 static bool BindVertexBuffer(const ProcTableGLES& gl,
                              BufferBindingsGLES* vertex_desc_gles,
                              const BufferView& vertex_buffer_view,
-                             size_t buffer_index) {
+                             size_t buffer_index,
+                             const DeviceBufferGLES*& bound,
+                             bool enable_attributes) {
   if (!vertex_buffer_view) {
     return false;
   }
@@ -178,15 +180,17 @@ static bool BindVertexBuffer(const ProcTableGLES& gl,
 
   const auto& vertex_buffer_gles = DeviceBufferGLES::Cast(*vertex_buffer);
   if (!vertex_buffer_gles.BindAndUploadDataIfNecessary(
-          DeviceBufferGLES::BindingType::kArrayBuffer)) {
+          DeviceBufferGLES::BindingType::kArrayBuffer, bound)) {
     return false;
   }
+  bound = &vertex_buffer_gles;
 
   //--------------------------------------------------------------------------
   /// Bind the vertex attributes associated with vertex buffer.
   ///
   if (!vertex_desc_gles->BindVertexAttributes(
-          gl, buffer_index, vertex_buffer_view.GetRange().offset)) {
+          gl, buffer_index, vertex_buffer_view.GetRange().offset,
+          enable_attributes)) {
     return false;
   }
 
@@ -340,6 +344,25 @@ void RenderPassGLES::ResetGLState(const ProcTableGLES& gl) {
     }
   }
 
+  // Commands retain their immutable pipelines for the duration of the pass.
+  // Never reuse this state across passes or external GL work.
+  const PipelineGLES* current_pipeline = nullptr;
+  const ColorAttachmentDescriptor* current_color = nullptr;
+  uint32_t current_reference = 0;
+  auto current_scissor = pass_data.render_area;
+  const DeviceBufferGLES* array_buffer = nullptr;
+  const DeviceBufferGLES* element_buffer = nullptr;
+  // Desktop GL creates a new VAO on each draw, including new element state.
+  const bool is_es = gl.GetCapabilities()->IsES();
+  BufferBindingsGLES* attributes = nullptr;
+  size_t binding_count = 0;
+  auto disable_attributes = [&] {
+    if (attributes) {
+      attributes->UnbindVertexAttributes(gl);
+      attributes = nullptr;
+    }
+  };
+  fml::ScopedCleanupClosure cleanup_attributes(disable_attributes);
   CullMode current_cull_mode = CullMode::kNone;
   WindingOrder current_winding_order = WindingOrder::kClockwise;
   gl.FrontFace(GL_CW);
@@ -368,24 +391,40 @@ void RenderPassGLES::ResetGLState(const ProcTableGLES& gl) {
     //--------------------------------------------------------------------------
     /// Configure blending.
     ///
-    ConfigureBlending(gl, color_attachment);
+    const auto& desc = pipeline.GetDescriptor();
+    const auto* prev =
+        current_pipeline ? &current_pipeline->GetDescriptor() : nullptr;
+    if (!current_color || (current_color != color_attachment &&
+                           *current_color != *color_attachment)) {
+      ConfigureBlending(gl, color_attachment);
+      current_color = color_attachment;
+    }
 
     //--------------------------------------------------------------------------
     /// Setup stencil.
     ///
-    ConfigureStencil(gl, pipeline.GetDescriptor(), command.stencil_reference);
+    if (!prev || current_reference != command.stencil_reference ||
+        (prev != &desc && (prev->GetFrontStencilAttachmentDescriptor() !=
+                               desc.GetFrontStencilAttachmentDescriptor() ||
+                           prev->GetBackStencilAttachmentDescriptor() !=
+                               desc.GetBackStencilAttachmentDescriptor()))) {
+      ConfigureStencil(gl, desc, command.stencil_reference);
+      current_reference = command.stencil_reference;
+    }
 
     //--------------------------------------------------------------------------
     /// Configure depth.
     ///
-    if (auto depth =
-            pipeline.GetDescriptor().GetDepthStencilAttachmentDescriptor();
-        depth.has_value()) {
-      gl.Enable(GL_DEPTH_TEST);
-      gl.DepthFunc(ToCompareFunction(depth->depth_compare));
-      gl.DepthMask(depth->depth_write_enabled ? GL_TRUE : GL_FALSE);
-    } else {
-      gl.Disable(GL_DEPTH_TEST);
+    if (!prev ||
+        (prev != &desc && prev->GetDepthStencilAttachmentDescriptor() !=
+                              desc.GetDepthStencilAttachmentDescriptor())) {
+      if (auto depth = desc.GetDepthStencilAttachmentDescriptor()) {
+        gl.Enable(GL_DEPTH_TEST);
+        gl.DepthFunc(ToCompareFunction(depth->depth_compare));
+        gl.DepthMask(depth->depth_write_enabled ? GL_TRUE : GL_FALSE);
+      } else {
+        gl.Disable(GL_DEPTH_TEST);
+      }
     }
 
     //--------------------------------------------------------------------------
@@ -418,7 +457,10 @@ void RenderPassGLES::ResetGLState(const ProcTableGLES& gl) {
       command_scissor =
           command_scissor.value_or(area).IntersectionOrEmpty(area);
     }
-    ConfigureScissor(gl, target_size, command_scissor);
+    if (command_scissor != current_scissor) {
+      ConfigureScissor(gl, target_size, command_scissor);
+      current_scissor = command_scissor;
+    }
 
     //--------------------------------------------------------------------------
     /// Setup culling.
@@ -467,10 +509,20 @@ void RenderPassGLES::ResetGLState(const ProcTableGLES& gl) {
     ///       `RenderPass::ValidateIndexBuffer` here, as validation already runs
     ///       when the vertex/index buffers are set on the command.
     ///
+    // Reuse enables, never the vertex offsets. A new layout must disable
+    // attributes left over from the previous one.
+    const bool enable_attributes =
+        !is_es || attributes != vertex_desc_gles ||
+        binding_count != command.vertex_buffers.length;
+    if (enable_attributes) {
+      disable_attributes();
+      attributes = vertex_desc_gles;
+      binding_count = command.vertex_buffers.length;
+    }
     for (size_t i = 0; i < command.vertex_buffers.length; i++) {
       if (!BindVertexBuffer(gl, vertex_desc_gles,
                             vertex_buffers[i + command.vertex_buffers.offset],
-                            i)) {
+                            i, array_buffer, enable_attributes)) {
         return false;
       }
     }
@@ -478,8 +530,11 @@ void RenderPassGLES::ResetGLState(const ProcTableGLES& gl) {
     //--------------------------------------------------------------------------
     /// Bind the pipeline program.
     ///
-    if (!pipeline.BindProgram()) {
-      return false;
+    if (current_pipeline != &pipeline) {
+      if (!pipeline.BindProgram()) {
+        return false;
+      }
+      current_pipeline = &pipeline;
     }
 
     //--------------------------------------------------------------------------
@@ -519,8 +574,12 @@ void RenderPassGLES::ResetGLState(const ProcTableGLES& gl) {
       const DeviceBuffer* index_buffer = index_buffer_view.GetBuffer();
       const auto& index_buffer_gles = DeviceBufferGLES::Cast(*index_buffer);
       if (!index_buffer_gles.BindAndUploadDataIfNecessary(
-              DeviceBufferGLES::BindingType::kElementArrayBuffer)) {
+              DeviceBufferGLES::BindingType::kElementArrayBuffer,
+              element_buffer)) {
         return false;
+      }
+      if (is_es) {
+        element_buffer = &index_buffer_gles;
       }
       gl.DrawElements(mode,                             // mode
                       command.element_count,            // count
@@ -530,13 +589,11 @@ void RenderPassGLES::ResetGLState(const ProcTableGLES& gl) {
       );
     }
 
-    //--------------------------------------------------------------------------
-    /// Unbind vertex attribs.
-    ///
-    if (!vertex_desc_gles->UnbindVertexAttributes(gl)) {
-      return false;
+    if (!is_es) {
+      disable_attributes();
     }
   }
+  disable_attributes();
 
   if (pass_data.resolve_attachment &&
       !gl.GetCapabilities()->SupportsImplicitResolvingMSAA() &&

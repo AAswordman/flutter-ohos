@@ -318,12 +318,30 @@ class _RenderScrollContent extends RenderProxyBox {
   bool get isRepaintBoundary => _retainLayer;
   bool _retainLayer = false;
 
-  void updateRetention(bool value) {
-    if (_retainLayer == value) {
-      return;
+  bool _overflows = false;
+
+  void updateRetention(bool overflows) {
+    final bool retainLayer = overflows && !child!.isRepaintBoundary;
+    if (_retainLayer != retainLayer) {
+      _retainLayer = retainLayer;
+      markNeedsCompositingBitsUpdate();
     }
-    _retainLayer = value;
-    markNeedsCompositingBitsUpdate();
+    if (_overflows != overflows) {
+      _overflows = overflows;
+      markNeedsSemanticsUpdate();
+    }
+  }
+
+  @override
+  void describeSemanticsConfiguration(SemanticsConfiguration config) {
+    super.describeSemanticsConfiguration(config);
+    // Translate the content once. Descendants keep content-local coordinates,
+    // but still receive the viewport clip for visibility and hit testing.
+    if (_overflows) {
+      config
+        ..isSemanticBoundary = true
+        ..explicitChildNodes = true;
+    }
   }
 }
 
@@ -526,7 +544,7 @@ class _RenderSingleChildViewport extends RenderBox
       child!.layout(_getInnerConstraints(constraints), parentUsesSize: true);
       size = constraints.constrain(child!.size);
       final content = child! as _RenderScrollContent;
-      content.updateRetention(_maxScrollExtent > 0 && !content.child!.isRepaintBoundary);
+      content.updateRetention(_maxScrollExtent > 0);
     }
 
     if (offset.hasPixels) {

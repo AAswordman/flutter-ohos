@@ -58,6 +58,7 @@ import io.flutter.view.AccessibilityBridge.Flag;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import org.junit.Ignore;
@@ -655,6 +656,61 @@ public class AccessibilityBridgeTest {
     root.children.clear();
     root.toUpdate().sendUpdateToBridge(bridge);
     assertNull(bridge.createAccessibilityNodeInfo(1));
+  }
+
+  @Test
+  public void scrollEventsAreIndependentAndDeliverTheLastPosition() {
+    View view = mock(View.class);
+    Context context = mock(Context.class);
+    when(view.getContext()).thenReturn(context);
+    when(context.getPackageName()).thenReturn("test");
+    AccessibilityManager manager = mock(AccessibilityManager.class);
+    AccessibilityBridge bridge = setUpBridge(view, manager, null);
+    ViewParent parent = mock(ViewParent.class);
+    when(view.getParent()).thenReturn(parent);
+    when(manager.isEnabled()).thenReturn(true);
+    when(view.postDelayed(any(Runnable.class), anyLong())).thenReturn(true);
+
+    TestSemanticsNode root = new TestSemanticsNode();
+    TestSemanticsNode child = new TestSemanticsNode();
+    child.id = 1;
+    root.addAction(AccessibilityBridge.Action.SCROLL_UP);
+    child.addAction(AccessibilityBridge.Action.SCROLL_LEFT);
+    root.scrollExtentMax = child.scrollExtentMax = 200;
+    root.children.add(child);
+    root.toUpdate().sendUpdateToBridge(bridge);
+    root.scrollPosition = 10;
+    child.scrollPosition = 20;
+    root.toUpdate().sendUpdateToBridge(bridge);
+    root.scrollPosition = 30;
+    child.scrollPosition = 40;
+    root.toUpdate().sendUpdateToBridge(bridge);
+    root.scrollPosition = 50;
+    child.scrollPosition = 60;
+    root.toUpdate().sendUpdateToBridge(bridge);
+
+    ArgumentCaptor<Runnable> pending = ArgumentCaptor.forClass(Runnable.class);
+    verify(view, times(3)).postDelayed(pending.capture(), anyLong());
+    verify(parent, times(3)).requestSendAccessibilityEvent(eq(view), any(AccessibilityEvent.class));
+    for (Runnable task : pending.getAllValues()) {
+      task.run();
+    }
+    ArgumentCaptor<AccessibilityEvent> events = ArgumentCaptor.forClass(AccessibilityEvent.class);
+    verify(parent, times(6)).requestSendAccessibilityEvent(eq(view), events.capture());
+    List<Integer> positions = new ArrayList<>();
+    for (AccessibilityEvent event : events.getAllValues()) {
+      if (event.getEventType() == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
+        positions.add(event.getScrollX() + event.getScrollY());
+      }
+    }
+    assertEquals(Arrays.asList(10, 20, 50, 60), positions);
+    root.scrollPosition = 70;
+    root.toUpdate().sendUpdateToBridge(bridge);
+    bridge.release();
+    for (Runnable task : pending.getAllValues()) {
+      task.run();
+    }
+    verify(parent, times(6)).requestSendAccessibilityEvent(eq(view), any(AccessibilityEvent.class));
   }
 
   @Test

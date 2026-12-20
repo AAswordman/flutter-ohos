@@ -5,6 +5,8 @@
 #ifndef FLUTTER_DISPLAY_LIST_DISPLAY_LIST_H_
 #define FLUTTER_DISPLAY_LIST_DISPLAY_LIST_H_
 
+#include <memory>
+
 #include "flutter/display_list/dl_blend_mode.h"
 #include "flutter/display_list/dl_storage.h"
 #include "flutter/display_list/geometry/dl_geometry_types.h"
@@ -541,6 +543,9 @@ class DisplayList : public SkRefCnt {
   const DlBlendMode max_root_blend_mode_;
 
   const sk_sp<const DlRTree> rtree_;
+
+  struct DispatchCache;
+  const std::unique_ptr<DispatchCache> dispatch_cache_;
 
   void DispatchOneOp(DlOpReceiver& receiver, const uint8_t* ptr) const;
 

@@ -193,7 +193,8 @@ bool BufferBindingsGLES::ReadUniformsBindingsV2(const ProcTableGLES& gl,
 
 bool BufferBindingsGLES::BindVertexAttributes(const ProcTableGLES& gl,
                                               size_t binding,
-                                              size_t vertex_offset) {
+                                              size_t vertex_offset,
+                                              bool enable_attributes) {
   if (binding >= vertex_attrib_arrays_.size()) {
     return false;
   }
@@ -205,7 +206,9 @@ bool BufferBindingsGLES::BindVertexAttributes(const ProcTableGLES& gl,
   }
 
   for (const auto& array : vertex_attrib_arrays_[binding]) {
-    gl.EnableVertexAttribArray(array.index);
+    if (enable_attributes) {
+      gl.EnableVertexAttribArray(array.index);
+    }
     gl.VertexAttribPointer(array.index,       // index
                            array.size,        // size (must be 1, 2, 3, or 4)
                            array.type,        // type
@@ -338,11 +341,7 @@ bool BufferBindingsGLES::BindUniformBufferV3(
     return BindUniformBufferV2(gl, buffer, metadata, device_buffer_gles);
   }
   const auto& [block_index, binding_point] = it->second;
-  if (!device_buffer_gles.BindAndUploadDataIfNecessary(
-          DeviceBufferGLES::BindingType::kUniformBuffer)) {
-    return false;
-  }
-  auto handle = device_buffer_gles.GetHandle();
+  auto handle = device_buffer_gles.GetUploadedUniformBufferHandle();
   if (!handle.has_value()) {
     return false;
   }

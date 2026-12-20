@@ -287,6 +287,29 @@ TEST_F(DisplayListTest, GeneralReceiverInitialValues) {
   }
 }
 
+TEST_F(DisplayListTest, RetainedListCullingPreservesOpDependencies) {
+  const DlRect bounds = DlRect::MakeWH(200, 4000);
+  DisplayListBuilder builder(bounds, true);
+  for (int i = 0; i < 200; i++) {
+    builder.Save();
+    builder.Translate(0, i * 20);
+    builder.DrawRect(DlRect::MakeWH(100, 10), DlPaint());
+    builder.Restore();
+  }
+  auto list = builder.Build();
+  ASSERT_TRUE(list->has_rtree());
+  for (int y : {1, 1, 2, 3011, 3900, 1}) {
+    const auto clip = DlRect::MakeXYWH(0, y, 100, 8);
+    DisplayListBuilder expected(bounds);
+    DisplayListBuilder actual(bounds);
+    for (auto op : list->GetCulledIndices(clip)) {
+      ASSERT_TRUE(list->Dispatch(ToReceiver(expected), op));
+    }
+    list->Dispatch(ToReceiver(actual), clip);
+    EXPECT_TRUE(DisplayListsEQ_Verbose(expected.Build(), actual.Build()));
+  }
+}
+
 TEST_F(DisplayListTest, Iteration) {
   DisplayListBuilder builder;
   builder.DrawRect(DlRect::MakeLTRB(10, 10, 20, 20), DlPaint());

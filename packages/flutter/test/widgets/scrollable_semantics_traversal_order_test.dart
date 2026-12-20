@@ -574,7 +574,7 @@ void main() {
                     SemanticsAction.scrollDown,
                     SemanticsAction.scrollToOffset,
                   ],
-                  children: children,
+                  children: <TestSemantics>[TestSemantics(children: children)],
                 ),
               ],
             ),

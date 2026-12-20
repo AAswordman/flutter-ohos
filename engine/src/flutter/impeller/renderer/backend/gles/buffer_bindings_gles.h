@@ -40,7 +40,8 @@ class BufferBindingsGLES {
 
   bool BindVertexAttributes(const ProcTableGLES& gl,
                             size_t binding,
-                            size_t vertex_offset);
+                            size_t vertex_offset,
+                            bool enable_attributes);
 
   bool BindUniformData(const ProcTableGLES& gl,
                        const std::vector<TextureAndSampler>& bound_textures,
