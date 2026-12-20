@@ -756,6 +756,16 @@ public class PlatformViewsController2 implements PlatformViewsAccessibilityDeleg
     }
   }
 
+  /**
+   * A retained FlutterView can acquire a new window surface after being backgrounded.
+   * The overlay survives, but its parent belongs to the previous surface. Reparent it
+   * in the first visible frame's transaction, once the new root is available.
+   */
+  @UiThread
+  public void onSurfaceCreated() {
+    overlayAttached = false;
+  }
+
   @RequiresApi(API_LEVELS.API_34)
   private void prepareOverlaySurface() {
     if (overlaySurface != null || flutterView == null) {

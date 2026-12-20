@@ -616,6 +616,9 @@ public class FlutterJNI {
   public void onSurfaceCreated(@NonNull Surface surface) {
     ensureRunningOnMainThread();
     ensureAttachedToNative();
+    if (platformViewsController2 != null) {
+      platformViewsController2.onSurfaceCreated();
+    }
     nativeSurfaceCreated(nativeShellHolderId, surface);
   }
 

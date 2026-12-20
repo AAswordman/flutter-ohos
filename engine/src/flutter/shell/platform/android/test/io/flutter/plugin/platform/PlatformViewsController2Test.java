@@ -97,6 +97,45 @@ public class PlatformViewsController2Test {
     controller.onEndFrame();
   }
 
+  /** A retained view must attach its overlay once per window surface, even with the same root. */
+  @Test
+  @Config(sdk = 34)
+  public void overlayReparentsAfterSurfaceRecreation() {
+    PlatformViewsController2 controller = new PlatformViewsController2();
+    FlutterView view = mock(FlutterView.class);
+    AttachedSurfaceControl root = mock(AttachedSurfaceControl.class);
+    when(view.getRootSurfaceControl()).thenReturn(root);
+    when(root.buildReparentTransaction(any())).thenAnswer(call -> new SurfaceControl.Transaction());
+    when(root.applyTransactionOnDraw(any())).thenReturn(true);
+    controller.attachToView(view);
+    controller.setRegistry(new PlatformViewRegistryImpl());
+    PlatformViewFactory factory = mock(PlatformViewFactory.class);
+    PlatformView child = mock(PlatformView.class);
+    when(child.getView()).thenReturn(new View(ApplicationProvider.getApplicationContext()));
+    when(factory.create(any(), eq(0), any())).thenReturn(child);
+    controller.getRegistry().registerViewFactory("test", factory);
+    controller.createFlutterPlatformView(
+        PlatformViewCreationRequest.createHCPPRequest(0, "test", View.LAYOUT_DIRECTION_LTR, null));
+
+    controller.showOverlaySurface();
+    controller.swapTransactions();
+    controller.onEndFrame();
+    controller.swapTransactions();
+    controller.onEndFrame();
+    verify(root).buildReparentTransaction(any());
+
+    controller.hideOverlaySurface();
+    controller.onSurfaceCreated();
+    controller.swapTransactions();
+    controller.onEndFrame();
+    verify(root).buildReparentTransaction(any());
+    controller.showOverlaySurface();
+    controller.swapTransactions();
+    controller.onEndFrame();
+    verify(root, times(2)).buildReparentTransaction(any());
+    controller.detachFromView();
+  }
+
   @Test
   @Config(sdk = 34)
   public void secondPlatformFrameWaitsForTraversalAndDetachCancelsReplay() {
