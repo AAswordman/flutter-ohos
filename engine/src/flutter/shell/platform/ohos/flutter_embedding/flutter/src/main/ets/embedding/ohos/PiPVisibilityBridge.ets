@@ -116,8 +116,10 @@ export default class PiPVisibilityBridge {
     }
 
     try {
-      const mode = await window.getGlobalWindowMode();
-      return (mode & window.GlobalWindowMode.PIP) !== 0;
+      const windowModule = window as ESObject;
+      const mode = await windowModule.getGlobalWindowMode();
+      const globalWindowMode = windowModule.GlobalWindowMode as ESObject;
+      return (mode & (globalWindowMode.PIP as number)) !== 0;
     } catch (error) {
       Log.w(TAG, "getGlobalWindowMode failed: " + JSON.stringify(error));
       return false;

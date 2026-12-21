@@ -11,6 +11,29 @@ import 'fake_platform_views.dart';
 void main() {
   final TestWidgetsFlutterBinding binding = TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('OHOS hybrid views use the same channel for creation and disposal', () async {
+    final calls = <MethodCall>[];
+    binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform_views, (
+      MethodCall call,
+    ) async {
+      calls.add(call);
+      return null;
+    });
+    addTearDown(() {
+      binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform_views, null);
+    });
+    final OhosViewController view = PlatformViewsService.initExpensiveOhosView(
+      id: 42,
+      viewType: 'web',
+      layoutDirection: TextDirection.ltr,
+    );
+    await view.create();
+    await view.dispose();
+
+    expect(calls.map((MethodCall call) => call.method), <String>['create', 'dispose']);
+    expect(calls.last.arguments, <String, Object>{'id': 42, 'hybrid': true});
+  });
+
   group('Android', () {
     late FakeAndroidPlatformViewsController viewsController;
     setUp(() {
