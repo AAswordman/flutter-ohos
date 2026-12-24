@@ -144,12 +144,13 @@ std::unique_ptr<SurfaceFrame> GPUSurfaceGLImpeller::AcquireFrame(
     delegate->GLContextSetDamageRegion(buffer_damage);
     auto cull_rect =
         impeller::Rect::MakeSize(render_target.GetRenderTargetSize());
-    return impeller::RenderToTarget(aiks_context->GetContentContext(),  //
-                                    render_target,                      //
-                                    display_list,                       //
-                                    cull_rect,                          //
-                                    /*reset_host_buffer=*/true          //
-    );
+    if (!impeller::RenderToTarget(aiks_context->GetContentContext(),
+                                  render_target, display_list, cull_rect,
+                                  /*reset_host_buffer=*/true)) {
+      delegate->GLContextAbortFrame();
+      return false;
+    }
+    return true;
   };
 
   return std::make_unique<SurfaceFrame>(

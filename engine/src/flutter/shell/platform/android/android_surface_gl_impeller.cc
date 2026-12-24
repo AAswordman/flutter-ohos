@@ -183,6 +183,13 @@ void AndroidSurfaceGLImpeller::GLContextSetDamageRegion(
 }
 
 // |GPUSurfaceGLDelegate|
+void AndroidSurfaceGLImpeller::GLContextAbortFrame() {
+  if (onscreen_surface_) {
+    onscreen_surface_->AbortFrame();
+  }
+}
+
+// |GPUSurfaceGLDelegate|
 bool AndroidSurfaceGLImpeller::GLContextPresent(
     const GLPresentInfo& present_info) {
   if (present_info.buffer_damage && present_info.buffer_damage->IsEmpty()) {

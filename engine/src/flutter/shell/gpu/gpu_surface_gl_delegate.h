@@ -68,6 +68,9 @@ class GPUSurfaceGLDelegate {
   // the specified region
   virtual void GLContextSetDamageRegion(const std::optional<DlIRect>& region) {}
 
+  // End a failed render after the platform has been notified of damage.
+  virtual void GLContextAbortFrame() {}
+
   // Called to present the main GL surface. This is only called for the main GL
   // context and not any of the contexts dedicated for IO.
   virtual bool GLContextPresent(const GLPresentInfo& present_info) = 0;

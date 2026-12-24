@@ -72,16 +72,14 @@ void Surface::InitDamageSupport() {
         ::eglGetProcAddress("eglSetDamageRegionKHR"));
   }
 
-  if (HasEGLExtension(display_, "EGL_EXT_swap_buffers_with_damage")) {
-    swap_buffers_with_damage_ =
-        reinterpret_cast<PFNEGLSWAPBUFFERSWITHDAMAGEKHRPROC>(
-            ::eglGetProcAddress("eglSwapBuffersWithDamageEXT"));
-  }
-  if (swap_buffers_with_damage_ == nullptr &&
-      HasEGLExtension(display_, "EGL_KHR_swap_buffers_with_damage")) {
+  if (HasEGLExtension(display_, "EGL_KHR_swap_buffers_with_damage")) {
     swap_buffers_with_damage_ =
         reinterpret_cast<PFNEGLSWAPBUFFERSWITHDAMAGEKHRPROC>(
             ::eglGetProcAddress("eglSwapBuffersWithDamageKHR"));
+  } else if (HasEGLExtension(display_, "EGL_EXT_swap_buffers_with_damage")) {
+    swap_buffers_with_damage_ =
+        reinterpret_cast<PFNEGLSWAPBUFFERSWITHDAMAGEKHRPROC>(
+            ::eglGetProcAddress("eglSwapBuffersWithDamageEXT"));
   }
 }
 
@@ -98,14 +96,13 @@ bool Surface::SupportsPartialRepaint() const {
 }
 
 bool Surface::RectToEGL(const IRect& rect, EGLint out_rect[4]) const {
-  EGLint height = 0;
-  if (::eglQuerySurface(display_, surface_, EGL_HEIGHT, &height) != EGL_TRUE) {
+  if (height_ <= 0) {
     return false;
   }
   out_rect[0] = static_cast<EGLint>(rect.GetX());
   // EGL uses a bottom-left origin while Impeller uses a top-left origin.
   out_rect[1] = static_cast<EGLint>(
-      height - static_cast<EGLint>(rect.GetY() + rect.GetHeight()));
+      height_ - static_cast<EGLint>(rect.GetY() + rect.GetHeight()));
   out_rect[2] = static_cast<EGLint>(rect.GetWidth());
   out_rect[3] = static_cast<EGLint>(rect.GetHeight());
   return true;
@@ -118,26 +115,30 @@ std::optional<IRect> Surface::InitialDamage() {
 
   damage_state_ = DamageState::kIdle;
   EGLint buffer_age = 0;
+  EGLint width = 0;
+  EGLint height = 0;
   if (::eglQuerySurface(display_, surface_, EGL_BUFFER_AGE_EXT, &buffer_age) !=
-      EGL_TRUE) {
+          EGL_TRUE ||
+      ::eglQuerySurface(display_, surface_, EGL_WIDTH, &width) != EGL_TRUE ||
+      ::eglQuerySurface(display_, surface_, EGL_HEIGHT, &height) != EGL_TRUE) {
     IMPELLER_LOG_EGL_ERROR;
+    width_ = height_ = 0;
+    damage_history_.clear();
     return std::nullopt;
   }
-  if (buffer_age <= 0) {
+  if (width != width_ || height != height_) {
+    width_ = width;
+    height_ = height;
+    damage_history_.clear();
+  }
+  // Like HWUI, require the last use of this buffer to be in our history.
+  // Only the frames presented since that use contribute to the repair area.
+  if (width <= 0 || height <= 0 || buffer_age <= 0 ||
+      static_cast<size_t>(buffer_age) > damage_history_.size()) {
     return std::nullopt;
   }
   damage_state_ = DamageState::kQueried;
-  if (buffer_age == 1) {
-    // This back buffer was presented on the previous frame and is up to date.
-    return IRect();
-  }
-
   const size_t required_history = static_cast<size_t>(buffer_age - 1);
-  if (damage_history_.size() < required_history) {
-    // Not enough history to determine what is stale. Repaint everything.
-    return std::nullopt;
-  }
-
   IRect existing_damage;
   size_t i = 0u;
   for (auto it = damage_history_.rbegin();
@@ -156,12 +157,22 @@ void Surface::SetDamageRegion(std::optional<IRect> buffer_damage) {
   if (!RectToEGL(*buffer_damage, rect)) {
     return;
   }
-  damage_state_ = DamageState::kDeclared;
   if (set_damage_region_(display_, surface_, rect, 1) != EGL_TRUE) {
     IMPELLER_LOG_EGL_ERROR;
     // Buffer age and swap damage remain valid without the optional tile hint.
     set_damage_region_ = nullptr;
+    return;
   }
+  damage_state_ = DamageState::kDeclared;
+}
+
+// EGL requires a swap after a successful damage declaration, even on failure.
+void Surface::AbortFrame() {
+  if (damage_state_ == DamageState::kDeclared) {
+    Present();
+  }
+  damage_state_ = DamageState::kIdle;
+  damage_history_.clear();
 }
 
 void Surface::RecordFrameDamage(std::optional<IRect> frame_damage) {

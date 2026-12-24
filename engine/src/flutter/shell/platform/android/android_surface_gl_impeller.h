@@ -66,6 +66,9 @@ class AndroidSurfaceGLImpeller final : public GPUSurfaceGLDelegate,
   void GLContextSetDamageRegion(const std::optional<DlIRect>& region) override;
 
   // |GPUSurfaceGLDelegate|
+  void GLContextAbortFrame() override;
+
+  // |GPUSurfaceGLDelegate|
   bool GLContextPresent(const GLPresentInfo& present_info) override;
 
   // |GPUSurfaceGLDelegate|

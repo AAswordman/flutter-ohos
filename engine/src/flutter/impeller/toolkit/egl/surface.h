@@ -76,6 +76,9 @@ class Surface {
   ///
   void SetDamageRegion(std::optional<IRect> buffer_damage);
 
+  // Finish an unsuccessful frame without retaining its damage history.
+  void AbortFrame();
+
  private:
   EGLDisplay display_ = EGL_NO_DISPLAY;
   EGLSurface surface_ = EGL_NO_SURFACE;
@@ -88,6 +91,10 @@ class Surface {
   // prohibits changing the damage region again until the next swap.
   enum class DamageState { kIdle, kQueried, kDeclared };
   DamageState damage_state_ = DamageState::kIdle;
+
+  // Damage history is valid only for this buffer geometry.
+  EGLint width_ = 0;
+  EGLint height_ = 0;
 
   // Frame damage of the previous presents, newest last.
   std::deque<IRect> damage_history_;
