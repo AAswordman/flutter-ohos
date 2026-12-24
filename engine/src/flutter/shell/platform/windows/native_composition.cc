@@ -6,6 +6,7 @@
 #include <cmath>
 #include <unordered_set>
 #include "flutter/fml/logging.h"
+#include "flutter/shell/platform/windows/egl/manager.h"
 #define CHECK_COM(expression) CheckCompositionResult((expression), __LINE__)
 namespace flutter {
 namespace {
@@ -71,13 +72,17 @@ bool NativeComposition::Initialize(HWND window, ID3D11Device* device) {
 // Releases target ownership while outstanding plugin leases remain safe to
 // destroy.
 void NativeComposition::Detach() {
+  // Destroy unbound imports outside the platform visual lock. A frame already
+  // being drawn owns its imports until it observes the detached target.
+  decltype(flutter_visuals_) retired;
   std::scoped_lock lock(mutex_);
   if (target_) {
     target_->SetRoot(nullptr);
     root_->RemoveAllVisuals();
     device_->Commit();
     target_.Reset();
-    flutter_visuals_.clear();
+    frame_parents_.clear();
+    retired.swap(flutter_visuals_);
   }
 }
 // Creates an empty native visual; returned COM ownership belongs to the caller.
@@ -120,18 +125,25 @@ bool NativeComposition::SetScale(int64_t id, double scale) {
   it->second.scale = scale;
   return true;
 }
-// Retains composition swapchains across frames and replaces them only on
-// resize.
-bool NativeComposition::PrepareFlutterVisual(size_t index,
-                                             UINT width,
-                                             UINT height) {
-  if (flutter_visuals_.size() <= index)
-    flutter_visuals_.resize(index + 1);
-  auto& layer = flutter_visuals_[index];
-  if (layer.swap_chain && layer.width == width && layer.height == height)
+// The pbuffer is unbound before Present1. Destroy only this import, without
+// clearing another view's context, before releasing its D3D texture and chain.
+NativeComposition::FlutterVisual::~FlutterVisual() {
+  if (surface != EGL_NO_SURFACE && !eglDestroySurface(display, surface)) {
+    FML_LOG(ERROR) << "Native composition EGL pbuffer release failed: "
+                   << eglGetError();
+  }
+}
+// Retain each import until the size or display changes.
+bool NativeComposition::PrepareFlutterVisual(
+    std::unique_ptr<FlutterVisual>& layer,
+    UINT width,
+    UINT height,
+    egl::Manager& manager) {
+  if (layer && layer->width == width && layer->height == height &&
+      layer->display == manager.egl_display()) {
     return true;
-  ScopedD3DLock device_lock(d3d_multithread_.Get());
-  FlutterVisual replacement;
+  }
+  auto replacement = std::make_unique<FlutterVisual>();
   DXGI_SWAP_CHAIN_DESC1 desc = {};
   desc.Width = width;
   desc.Height = height;
@@ -142,13 +154,31 @@ bool NativeComposition::PrepareFlutterVisual(size_t index,
   desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
   desc.Scaling = DXGI_SCALING_STRETCH;
   desc.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
-  if (!CHECK_COM(factory_->CreateSwapChainForComposition(
-          d3d_device_.Get(), &desc, nullptr, &replacement.swap_chain)) ||
-      !CHECK_COM(device_->CreateVisual(&replacement.visual)) ||
-      !CHECK_COM(replacement.visual->SetContent(replacement.swap_chain.Get())))
+  {
+    ScopedD3DLock device_lock(d3d_multithread_.Get());
+    // D3D11 retains the buffer-zero interface across flip-model presents.
+    if (!CHECK_COM(factory_->CreateSwapChainForComposition(
+            d3d_device_.Get(), &desc, nullptr, &replacement->swap_chain)) ||
+        !CHECK_COM(replacement->swap_chain->GetBuffer(
+            0, IID_PPV_ARGS(&replacement->buffer)))) {
+      return false;
+    }
+  }
+  // Never enter ANGLE (including disposal of the previous import) while
+  // holding the D3D context lock. ANGLE acquires those locks in reverse order.
+  const EGLint attributes[] = {
+      EGL_WIDTH, static_cast<EGLint>(width), EGL_HEIGHT,
+      static_cast<EGLint>(height), EGL_NONE};
+  replacement->display = manager.egl_display();
+  replacement->surface = manager.CreateSurfaceFromHandle(
+      EGL_D3D_TEXTURE_ANGLE, replacement->buffer.Get(), attributes);
+  if (replacement->surface == EGL_NO_SURFACE) {
+    FML_LOG(ERROR) << "Native composition EGL pbuffer creation failed: "
+                   << eglGetError();
     return false;
-  replacement.width = width;
-  replacement.height = height;
+  }
+  replacement->width = width;
+  replacement->height = height;
   layer = std::move(replacement);
   return true;
 }
@@ -252,10 +282,63 @@ bool NativeComposition::ApplyMutations(const FlutterPlatformView& view,
 bool NativeComposition::Present(
     const FlutterLayer** layers,
     size_t count,
-    const std::function<bool(const FlutterLayer&, ID3D11Texture2D*)>& draw) {
+    egl::Manager& manager,
+    const std::function<bool(const FlutterLayer&)>& draw) {
+  // Only the raster thread presents. Take ownership for this frame so the
+  // platform thread can detach or remove native visuals during a driver call.
+  decltype(flutter_visuals_) backings;
+  {
+    std::scoped_lock lock(mutex_);
+    if (!target_)
+      return false;
+    backings.swap(flutter_visuals_);
+  }
+  size_t used = 0;
+  for (size_t i = 0; i < count; ++i) {
+    const auto& layer = *layers[i];
+    if (layer.type != kFlutterLayerContentTypeBackingStore)
+      continue;
+    const auto width = static_cast<UINT>(layer.size.width);
+    const auto height = static_cast<UINT>(layer.size.height);
+    if (width == 0 || height == 0)
+      continue;
+    if (used == backings.size())
+      backings.emplace_back();
+    if (!PrepareFlutterVisual(backings[used], width, height, manager))
+      return false;
+    auto& backing = *backings[used++];
+    // Rebind after each flip, even when the imported surface is unchanged.
+    auto* context = manager.render_context();
+    if (!eglMakeCurrent(backing.display, backing.surface, backing.surface,
+                        context->GetHandle())) {
+      FML_LOG(ERROR) << "Native composition EGL pbuffer bind failed: "
+                     << eglGetError();
+      return false;
+    }
+    const bool drawn = draw(layer);
+    if (!context->MakeCurrent() || !drawn) {
+      return false;
+    }
+    DXGI_PRESENT_PARAMETERS present = {};
+    {
+      ScopedD3DLock device_lock(d3d_multithread_.Get());
+      if (!CHECK_COM(backing.swap_chain->Present1(0, 0, &present)))
+        return false;
+    }
+  }
+  backings.resize(used);
   std::scoped_lock lock(mutex_);
   if (!target_)
     return false;
+  const bool sole_root_layer = count == 1 && used == 1 &&
+                               layers[0]->offset.x == 0 &&
+                               layers[0]->offset.y == 0;
+  // A single origin-aligned backing store keeps its committed visual tree.
+  // Present1 already published the pixels. No visual properties changed.
+  if (sole_root_layer && backings[0]->sole_root_layer) {
+    flutter_visuals_.swap(backings);
+    return true;
+  }
   // A DComp visual has one parent. Queue detaches before rebuilding; all edits
   // become visible together at Commit, preserving the last displayed frame.
   for (auto& parent : frame_parents_) {
@@ -281,25 +364,13 @@ bool NativeComposition::Present(
       const auto height = static_cast<UINT>(layer.size.height);
       if (width == 0 || height == 0)
         continue;
-      if (!PrepareFlutterVisual(backing_index, width, height))
+      auto& backing = *backings[backing_index++];
+      if (!backing.visual &&
+          (!CHECK_COM(device_->CreateVisual(&backing.visual)) ||
+           !CHECK_COM(backing.visual->SetContent(backing.swap_chain.Get())))) {
         return false;
-      auto& backing = flutter_visuals_[backing_index++];
-      ComPtr<ID3D11Texture2D> buffer;
-      {
-        ScopedD3DLock device_lock(d3d_multithread_.Get());
-        if (!CHECK_COM(backing.swap_chain->GetBuffer(0, IID_PPV_ARGS(&buffer))))
-          return false;
       }
-      // EGL takes ANGLE's global lock before entering the D3D context. Never
-      // hold the D3D lock across draw, or another engine can invert that order.
-      if (!draw(layer, buffer.Get()))
-        return false;
-      DXGI_PRESENT_PARAMETERS present = {};
-      {
-        ScopedD3DLock device_lock(d3d_multithread_.Get());
-        if (!CHECK_COM(backing.swap_chain->Present1(0, 0, &present)))
-          return false;
-      }
+      backing.sole_root_layer = sole_root_layer;
       visual = backing.visual;
       if (!CHECK_COM(visual->SetOffsetX(static_cast<float>(layer.offset.x))) ||
           !CHECK_COM(visual->SetOffsetY(static_cast<float>(layer.offset.y))))
@@ -316,7 +387,7 @@ bool NativeComposition::Present(
       !CHECK_COM(root_->AddVisual(frame.Get(), FALSE, nullptr)) ||
       !CHECK_COM(device_->Commit()))
     return false;
-  flutter_visuals_.resize(backing_index);
+  flutter_visuals_.swap(backings);
   return true;
 }
 }  // namespace flutter

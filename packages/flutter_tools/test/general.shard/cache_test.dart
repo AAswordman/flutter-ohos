@@ -753,13 +753,13 @@ void main() {
       downloads.add(uri.toString());
     };
 
-    expect(artifacts.version, '3.41.10-ohos-0.0.2-beta.operit.14');
+    expect(artifacts.version, '3.41.10-ohos-0.0.2-beta.operit.25.5');
     await artifacts.updateInner(updater, fileSystem, FakeOperatingSystemUtils());
 
     expect(downloads, <String>[
-      'https://github.com/AAswordman/flutter-ohos/releases/download/3.41.10-ohos-0.0.2-beta.operit.14/windows-x64-debug.zip',
-      'https://github.com/AAswordman/flutter-ohos/releases/download/3.41.10-ohos-0.0.2-beta.operit.14/windows-x64-profile.zip',
-      'https://github.com/AAswordman/flutter-ohos/releases/download/3.41.10-ohos-0.0.2-beta.operit.14/windows-x64-release.zip',
+      'https://github.com/AAswordman/flutter-ohos/releases/download/3.41.10-ohos-0.0.2-beta.operit.25.5/windows-x64-debug.zip',
+      'https://github.com/AAswordman/flutter-ohos/releases/download/3.41.10-ohos-0.0.2-beta.operit.25.5/windows-x64-profile.zip',
+      'https://github.com/AAswordman/flutter-ohos/releases/download/3.41.10-ohos-0.0.2-beta.operit.25.5/windows-x64-release.zip',
     ]);
   });
 

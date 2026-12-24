@@ -162,27 +162,7 @@ bool CompositorOpenGL::Present(FlutterWindowsView* view,
         return false;
       }
     }
-    auto draw = [this](const FlutterLayer& layer, ID3D11Texture2D* buffer) {
-      auto* manager = engine_->egl_manager();
-      const EGLint attributes[] = {
-          EGL_WIDTH, static_cast<EGLint>(layer.size.width), EGL_HEIGHT,
-          static_cast<EGLint>(layer.size.height), EGL_NONE};
-      EGLSurface surface = manager->CreateSurfaceFromHandle(
-          EGL_D3D_TEXTURE_ANGLE, buffer, attributes);
-      if (surface == EGL_NO_SURFACE) {
-        FML_LOG(ERROR) << "Native composition EGL pbuffer creation failed: "
-                       << eglGetError();
-        return false;
-      }
-      const bool bound =
-          eglMakeCurrent(manager->egl_display(), surface, surface,
-                         manager->render_context()->GetHandle()) == EGL_TRUE;
-      if (!bound) {
-        FML_LOG(ERROR) << "Native composition EGL pbuffer bind failed: "
-                       << eglGetError();
-        eglDestroySurface(manager->egl_display(), surface);
-        return false;
-      }
+    auto draw = [this](const FlutterLayer& layer) {
       FML_CHECK(layer.backing_store->type == kFlutterBackingStoreTypeOpenGL);
       FML_CHECK(layer.backing_store->open_gl.type ==
                 kFlutterOpenGLTargetTypeFramebuffer);
@@ -196,16 +176,10 @@ bool CompositorOpenGL::Present(FlutterWindowsView* view,
                                     0, 0, layer.size.width, layer.size.height,
                                     GL_COLOR_BUFFER_BIT, GL_NEAREST);
       gl_->Flush();
-      const bool released = manager->render_context()->MakeCurrent();
-      const bool destroyed =
-          eglDestroySurface(manager->egl_display(), surface) == EGL_TRUE;
-      if (!released || !destroyed) {
-        FML_LOG(ERROR) << "Native composition EGL pbuffer release failed";
-        return false;
-      }
       return true;
     };
-    if (!composition->Present(layers, layers_count, draw)) {
+    if (!composition->Present(layers, layers_count, *engine_->egl_manager(),
+                              draw)) {
       FML_LOG(ERROR) << "Native composition visual tree submission failed";
       return false;
     }
