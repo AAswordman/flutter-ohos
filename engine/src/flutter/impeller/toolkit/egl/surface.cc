@@ -67,10 +67,8 @@ void Surface::InitDamageSupport() {
   if (!has_buffer_age_) {
     return;
   }
-  if (partial_update) {
-    set_damage_region_ = reinterpret_cast<PFNEGLSETDAMAGEREGIONKHRPROC>(
-        ::eglGetProcAddress("eglSetDamageRegionKHR"));
-  }
+  // Keep buffer-age repaint and swap damage, but omit the optional tile hint
+  // as in RC1. Some Adreno drivers mishandle eglSetDamageRegionKHR.
 
   if (HasEGLExtension(display_, "EGL_KHR_swap_buffers_with_damage")) {
     swap_buffers_with_damage_ =
