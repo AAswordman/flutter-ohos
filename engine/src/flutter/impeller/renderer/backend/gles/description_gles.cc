@@ -6,9 +6,11 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <iomanip>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -171,6 +173,26 @@ bool DescriptionGLES::IsES() const {
 
 bool DescriptionGLES::IsANGLE() const {
   return is_angle_;
+}
+
+// Match the Qualcomm and Freedreno renderer formats used by Skia GrGLUtil.
+int DescriptionGLES::GetAdrenoSeries() const {
+  std::string_view name = renderer_;
+  if (!is_es_ || is_angle_) {
+    return 0;
+  }
+  constexpr std::string_view kAdreno = "Adreno (TM) ";
+  if (name.starts_with(kAdreno)) {
+    name.remove_prefix(kAdreno.size());
+  } else if (name.starts_with("FD")) {
+    name.remove_prefix(2);
+  } else {
+    return 0;
+  }
+  unsigned model = 0;
+  const auto result =
+      std::from_chars(name.data(), name.data() + name.size(), model);
+  return result.ec == std::errc{} ? static_cast<int>(model / 100) : 0;
 }
 
 bool DescriptionGLES::HasExtension(const std::string& ext) const {

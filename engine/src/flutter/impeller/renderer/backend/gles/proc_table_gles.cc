@@ -138,7 +138,15 @@ ProcTableGLES::ProcTableGLES(  // NOLINT(google-readability-function-size)
     GetIntegerv(GL_MAX_LABEL_LENGTH_KHR, &debug_label_max_length_);
   }
 
-  if (!description_->HasExtension("GL_EXT_discard_framebuffer")) {
+  // Follow Skia's Adreno workarounds for corrupt tiles (3xx) and copies (4xx).
+  const int adreno = description_->GetAdrenoSeries();
+  if (!description_->IsES() || adreno == 3 ||
+      !description_->HasExtension("GL_QCOM_tiled_rendering") ||
+      !StartTilingQCOM.IsAvailable() || !EndTilingQCOM.IsAvailable()) {
+    StartTilingQCOM.Reset();
+    EndTilingQCOM.Reset();
+  }
+  if (adreno == 4 || !description_->HasExtension("GL_EXT_discard_framebuffer")) {
     DiscardFramebufferEXT.Reset();
   }
 

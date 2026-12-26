@@ -120,7 +120,10 @@ CapabilitiesGLES::CapabilitiesGLES(const ProcTableGLES& gl) {
     supports_texture_to_texture_blits_ = true;
   }
 
-  supports_framebuffer_fetch_ = desc->HasExtension(kFramebufferFetchExt);
+  // Skia GrGLCaps disables advertised but broken framebuffer fetch on Adreno
+  // 5xx.
+  supports_framebuffer_fetch_ =
+      desc->HasExtension(kFramebufferFetchExt) && desc->GetAdrenoSeries() != 5;
 
   if (desc->HasExtension(kTextureBorderClampExt) ||
       desc->HasExtension(kNvidiaTextureBorderClampExt)) {

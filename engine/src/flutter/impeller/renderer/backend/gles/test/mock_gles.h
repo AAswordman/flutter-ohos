@@ -184,7 +184,8 @@ class MockGLES final {
   static std::shared_ptr<MockGLES> Init(
       const std::optional<std::vector<const char*>>& extensions = std::nullopt,
       const char* version_string = "OpenGL ES 3.0",
-      ProcTableGLES::Resolver resolver = kMockResolverGLES);
+      ProcTableGLES::Resolver resolver = kMockResolverGLES,
+      const char* renderer = "");
 
   /// @brief      Returns a configured |ProcTableGLES| instance.
   const ProcTableGLES& GetProcTable() const { return proc_table_; }

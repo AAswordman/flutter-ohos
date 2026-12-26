@@ -35,6 +35,9 @@ class DescriptionGLES {
 
   bool IsANGLE() const;
 
+  // Returns the Adreno series number, or zero for other renderers.
+  int GetAdrenoSeries() const;
+
  private:
   Version gl_version_;
   Version sl_version_;

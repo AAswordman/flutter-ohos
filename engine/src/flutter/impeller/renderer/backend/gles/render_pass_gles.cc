@@ -323,6 +323,26 @@ void RenderPassGLES::ResetGLState(const ProcTableGLES& gl) {
   // is bottom left origin, so we convert the coordinates here.
   ISize target_size = pass_data.color_attachment->GetSize();
 
+  // As in Skia GrGLGpu, bracket the pass only when stencil is transient.
+  // Limit tiling to the window pass, where no resolve changes the bound FBO.
+  fml::ScopedCleanupClosure end_tiling;
+  if (gl.StartTilingQCOM.IsAvailable() && is_wrapped_fbo &&
+      color_gles.GetFBO() == 0u && !pass_data.resolve_attachment &&
+      pass_data.render_area && !pass_data.render_area->IsEmpty() &&
+      pass_data.stencil_attachment && pass_data.clear_stencil_attachment &&
+      pass_data.discard_stencil_attachment &&
+      (!pass_data.depth_attachment || (pass_data.clear_depth_attachment &&
+                                       pass_data.discard_depth_attachment))) {
+    const auto& area = *pass_data.render_area;
+    gl.StartTilingQCOM(
+        area.GetX(), target_size.height - area.GetBottom(), area.GetWidth(),
+        area.GetHeight(),
+        pass_data.clear_color_attachment ? 0u : GL_COLOR_BUFFER_BIT0_QCOM);
+    end_tiling.SetClosure([&gl, &pass_data]() {
+      gl.EndTilingQCOM(
+          pass_data.discard_color_attachment ? 0u : GL_COLOR_BUFFER_BIT0_QCOM);
+    });
+  }
   ConfigureScissor(gl, target_size, pass_data.render_area);
   gl.Clear(clear_bits);
 
@@ -677,6 +697,7 @@ void RenderPassGLES::ResetGLState(const ProcTableGLES& gl) {
     );
   }
 
+  end_tiling.Reset();
 #ifdef IMPELLER_DEBUG
   if (is_default_fbo) {
     tracer->MarkFrameEnd(gl);

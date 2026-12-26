@@ -62,6 +62,50 @@ TEST(CapabilitiesGLES, SupportsFramebufferFetch) {
   EXPECT_TRUE(capabilities->SupportsFramebufferFetch());
 }
 
+// Check that each Adreno generation only loses its affected capability.
+TEST(CapabilitiesGLES, AdrenoDriverWorkarounds) {
+  const std::vector<const char*> extensions = {
+      "GL_EXT_shader_framebuffer_fetch", "GL_EXT_discard_framebuffer",
+      "GL_QCOM_tiled_rendering"};
+  struct Case {
+    const char* renderer;
+    bool fetch;
+    bool discard;
+    bool tiling;
+  };
+  constexpr Case cases[] = {
+      {"Adreno (TM) 330", true, true, false},
+      {"Adreno (TM) 430", true, false, true},
+      {"Adreno (TM) 530", false, true, true},
+      {"Adreno (TM) 540", false, true, true},
+      {"FD540", false, true, true},
+      {"Adreno (TM) 640", true, true, true},
+  };
+  for (const auto& test : cases) {
+    SCOPED_TRACE(test.renderer);
+    auto mock = MockGLES::Init(extensions, "OpenGL ES 3.2", kMockResolverGLES,
+                               test.renderer);
+    const auto& gl = mock->GetProcTable();
+    EXPECT_EQ(gl.GetCapabilities()->SupportsFramebufferFetch(), test.fetch);
+    EXPECT_EQ(gl.DiscardFramebufferEXT.IsAvailable(), test.discard);
+    EXPECT_EQ(gl.StartTilingQCOM.IsAvailable(), test.tiling);
+    EXPECT_EQ(gl.EndTilingQCOM.IsAvailable(), test.tiling);
+  }
+}
+
+// Drivers may advertise the extension without exporting both functions.
+TEST(CapabilitiesGLES, TilingRequiresBothEntryPoints) {
+  auto mock =
+      MockGLES::Init({{"GL_QCOM_tiled_rendering"}}, "OpenGL ES 3.0",
+                     [](const char* name) -> void* {
+                       return std::string_view(name) == "glEndTilingQCOM"
+                                  ? nullptr
+                                  : kMockResolverGLES(name);
+                     });
+  EXPECT_FALSE(mock->GetProcTable().StartTilingQCOM.IsAvailable());
+  EXPECT_FALSE(mock->GetProcTable().EndTilingQCOM.IsAvailable());
+}
+
 TEST(CapabilitiesGLES, SupportsMSAA) {
   auto const extensions = std::vector<const char*>{
       "GL_EXT_multisampled_render_to_texture",

@@ -22,6 +22,7 @@ static std::weak_ptr<MockGLES> g_mock_gles;
 static std::vector<const char*> g_extensions;
 
 static const char* g_version;
+static std::string g_renderer;
 
 template <typename T, typename U>
 struct CheckSameSignature : std::false_type {};
@@ -61,6 +62,8 @@ auto CallMockMethod(Func func, Args&&... args) {
 
 const unsigned char* mockGetString(GLenum name) {
   switch (name) {
+    case GL_RENDERER:
+      return reinterpret_cast<const unsigned char*>(g_renderer.c_str());
     case GL_VENDOR:
       return reinterpret_cast<const unsigned char*>(kMockVendor);
     case GL_VERSION:
@@ -264,6 +267,7 @@ std::shared_ptr<MockGLES> MockGLES::Init(
       << "MockGLES is already being used by another test.";
   g_extensions = extensions.value_or(kExtensions);
   g_version = "OpenGL ES 3.0";
+  g_renderer.clear();
   auto mock_gles = std::shared_ptr<MockGLES>(new MockGLES());
   mock_gles->impl_ = std::move(impl);
   g_mock_gles = mock_gles;
@@ -273,12 +277,14 @@ std::shared_ptr<MockGLES> MockGLES::Init(
 std::shared_ptr<MockGLES> MockGLES::Init(
     const std::optional<std::vector<const char*>>& extensions,
     const char* version_string,
-    ProcTableGLES::Resolver resolver) {
+    ProcTableGLES::Resolver resolver,
+    const char* renderer) {
   // If we cannot obtain a lock, MockGLES is already being used elsewhere.
   FML_CHECK(g_test_lock.try_lock())
       << "MockGLES is already being used by another test.";
   g_extensions = extensions.value_or(kExtensions);
   g_version = version_string;
+  g_renderer = renderer;
   auto mock_gles = std::shared_ptr<MockGLES>(new MockGLES(std::move(resolver)));
   g_mock_gles = mock_gles;
   return mock_gles;
