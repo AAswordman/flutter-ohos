@@ -109,7 +109,7 @@ TEST(SwapchainTest, PartialMSAAResolveCopiesOnlyDamagedPixelsOnAdreno) {
               [](VkPhysicalDevice, VkPhysicalDeviceProperties* props) {
                 props->vendorID = 0x5143;
                 props->deviceType = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
-                constexpr std::string_view name = "Adreno (TM) 650";
+                constexpr std::string_view name = "Adreno (TM) 830";
                 name.copy(props->deviceName, name.size());
               })
           .Build();
@@ -128,8 +128,21 @@ TEST(SwapchainTest, PartialMSAAResolveCopiesOnlyDamagedPixelsOnAdreno) {
     auto commands = context->CreateCommandBuffer();
     auto pass = commands->CreateRenderPass(target);
     ASSERT_TRUE(pass);
+    const auto buffer = CommandBufferVK::Cast(*commands).GetCommandBuffer();
+    const auto area = GetRenderArea(buffer);
+    EXPECT_EQ(area.offset.x, 0);
+    EXPECT_EQ(area.offset.y, 0);
+    EXPECT_EQ(area.extent.width, 128u);
+    EXPECT_EQ(area.extent.height, 128u);
+    // A clip restore must not expand drawing beyond the damaged pixels.
+    pass->SetScissor(IRect32::MakeWH(128, 128));
+    const auto scissor = GetLastScissor(buffer);
+    EXPECT_EQ(scissor.offset.x, frame == 0 ? 0 : 32);
+    EXPECT_EQ(scissor.offset.y, frame == 0 ? 0 : 64);
+    EXPECT_EQ(scissor.extent.width, frame == 0 ? 128u : 64u);
+    EXPECT_EQ(scissor.extent.height, frame == 0 ? 128u : 32u);
     ASSERT_TRUE(pass->EncodeCommands());
-    auto copy = GetImageCopy(CommandBufferVK::Cast(*commands).GetCommandBuffer());
+    auto copy = GetImageCopy(buffer);
     auto resolved = pass->GetRenderTarget().GetRenderTargetTexture();
     if (frame == 0) {
       EXPECT_EQ(copy.extent.width, 0u);

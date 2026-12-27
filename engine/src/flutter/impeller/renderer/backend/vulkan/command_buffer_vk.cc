@@ -75,15 +75,11 @@ std::shared_ptr<RenderPass> CommandBufferVK::OnCreateRenderPass(
       target.SetColorAttachment(color, 0);
     }
   }
-  auto pass =
-      std::shared_ptr<RenderPassVK>(new RenderPassVK(context,            //
-                                                     target,             //
-                                                     shared_from_this()  //
-                                                     ));
+  auto pass = std::shared_ptr<RenderPassVK>(new RenderPassVK(
+      context, target, shared_from_this(), std::move(destination)));
   if (!pass->IsValid()) {
     return nullptr;
   }
-  pass->partial_destination_ = std::move(destination);
   return pass;
 }
 

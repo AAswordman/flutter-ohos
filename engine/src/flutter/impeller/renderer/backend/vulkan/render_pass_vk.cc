@@ -138,8 +138,11 @@ SharedHandleVK<vk::RenderPass> RenderPassVK::CreateVKRenderPass(
 
 RenderPassVK::RenderPassVK(const std::shared_ptr<const Context>& context,
                            const RenderTarget& target,
-                           std::shared_ptr<CommandBufferVK> command_buffer)
-    : RenderPass(context, target), command_buffer_(std::move(command_buffer)) {
+                           std::shared_ptr<CommandBufferVK> command_buffer,
+                           std::shared_ptr<Texture> partial_destination)
+    : RenderPass(context, target),
+      command_buffer_(std::move(command_buffer)),
+      partial_destination_(std::move(partial_destination)) {
   const ColorAttachment& color0 = render_target_.GetColorAttachment(0);
   color_image_vk_ = color0.texture;
   resolve_image_vk_ = color0.resolve_texture;
@@ -175,10 +178,10 @@ RenderPassVK::RenderPassVK(const std::shared_ptr<const Context>& context,
       return;
     }
   }
-  render_area_ = IRect32::MakeLTRB(static_cast<int32_t>(bounds.GetLeft()),
-                                   static_cast<int32_t>(bounds.GetTop()),
-                                   static_cast<int32_t>(bounds.GetRight()),
-                                   static_cast<int32_t>(bounds.GetBottom()));
+  draw_area_ = IRect32::MakeLTRB(static_cast<int32_t>(bounds.GetLeft()),
+                                 static_cast<int32_t>(bounds.GetTop()),
+                                 static_cast<int32_t>(bounds.GetRight()),
+                                 static_cast<int32_t>(bounds.GetBottom()));
 
   render_pass_ = CreateVKRenderPass(vk_context, frame_data.render_pass,
                                     command_buffer_, is_swapchain);
@@ -238,10 +241,15 @@ RenderPassVK::RenderPassVK(const std::shared_ptr<const Context>& context,
   vk::RenderPassBeginInfo pass_info;
   pass_info.renderPass = *render_pass_;
   pass_info.framebuffer = *framebuffer;
+  // Adreno can fault on partial transient MSAA resolves. As in Skia's
+  // GrVkOpsRenderPass, resolve the full attachment. Only the scratch image
+  // receives the full resolve. Scissoring and the swapchain copy stay local.
+  const auto pass_area =
+      partial_destination_ ? IRect32::MakeSize(target_size) : draw_area_;
   pass_info.renderArea.offset =
-      vk::Offset2D(render_area_.GetX(), render_area_.GetY());
+      vk::Offset2D(pass_area.GetX(), pass_area.GetY());
   pass_info.renderArea.extent =
-      vk::Extent2D(render_area_.GetWidth(), render_area_.GetHeight());
+      vk::Extent2D(pass_area.GetWidth(), pass_area.GetHeight());
   pass_info.setPClearValues(clears.data());
   pass_info.setClearValueCount(clear_count);
 
@@ -268,7 +276,7 @@ RenderPassVK::RenderPassVK(const std::shared_ptr<const Context>& context,
                               .setMaxDepth(1.0f);
   command_buffer_vk_.setViewport(0, 1, &viewport);
 
-  SetScissor(render_area_);
+  SetScissor(draw_area_);
 
   // Set the initial stencil reference.
   command_buffer_vk_.setStencilReference(
@@ -412,9 +420,8 @@ void RenderPassVK::SetViewport(Viewport viewport) {
 
 // |RenderPass|
 void RenderPassVK::SetScissor(IRect32 scissor) {
-  // Clip restores can set a full-target scissor mid-pass. Every draw must
-  // remain inside the render area, including after those restores.
-  scissor = scissor.IntersectionOrEmpty(render_area_);
+  // Clip restores must respect the damage even during a full-size resolve.
+  scissor = scissor.IntersectionOrEmpty(draw_area_);
   vk::Rect2D scissor_vk =
       vk::Rect2D()
           .setOffset(vk::Offset2D(scissor.GetX(), scissor.GetY()))
@@ -711,14 +718,15 @@ bool RenderPassVK::BindResource(ShaderStage stage,
 bool RenderPassVK::OnEncodeCommands(const Context& context) const {
   command_buffer_->GetCommandBuffer().endRenderPass();
   if (partial_destination_) {
-    // The resolve may touch pixels outside renderArea. Copy only the valid
+    // Only pixels inside the scissor are valid. Copy just the damaged
     // region, on the same command buffer, before the image is presented.
     auto blit = command_buffer_->CreateBlitPass();
-    const auto area = IRect::MakeXYWH(render_area_.GetX(), render_area_.GetY(),
-                                      render_area_.GetWidth(),
-                                      render_area_.GetHeight());
-    if (!blit || !blit->AddCopy(resolve_image_vk_, partial_destination_, area,
-                                area.GetLeftTop()) ||
+    const auto area =
+        IRect::MakeXYWH(draw_area_.GetX(), draw_area_.GetY(),
+                        draw_area_.GetWidth(), draw_area_.GetHeight());
+    if (!blit ||
+        !blit->AddCopy(resolve_image_vk_, partial_destination_, area,
+                       area.GetLeftTop()) ||
         !blit->EncodeCommands()) {
       return false;
     }

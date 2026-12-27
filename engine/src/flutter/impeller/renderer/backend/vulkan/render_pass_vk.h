@@ -32,7 +32,7 @@ class RenderPassVK final : public RenderPass {
   bool is_valid_ = false;
 
   vk::CommandBuffer command_buffer_vk_;
-  IRect32 render_area_;
+  IRect32 draw_area_;
   std::shared_ptr<Texture> color_image_vk_;
   std::shared_ptr<Texture> resolve_image_vk_;
   std::shared_ptr<Texture> partial_destination_;
@@ -57,7 +57,8 @@ class RenderPassVK final : public RenderPass {
 
   RenderPassVK(const std::shared_ptr<const Context>& context,
                const RenderTarget& target,
-               std::shared_ptr<CommandBufferVK> command_buffer);
+               std::shared_ptr<CommandBufferVK> command_buffer,
+               std::shared_ptr<Texture> partial_destination);
 
   // |RenderPass|
   void SetPipeline(PipelineRef pipeline) override;
