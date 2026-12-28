@@ -468,18 +468,17 @@ void RenderPassGLES::ResetGLState(const ProcTableGLES& gl) {
       }
     }
 
-    //--------------------------------------------------------------------------
-    /// Setup the scissor rect.
-    ///
-    auto command_scissor = command.scissor;
-    if (pass_data.render_area.has_value()) {
-      const auto& area = pass_data.render_area.value();
-      command_scissor =
-          command_scissor.value_or(area).IntersectionOrEmpty(area);
-    }
-    if (command_scissor != current_scissor) {
-      ConfigureScissor(gl, target_size, command_scissor);
-      current_scissor = command_scissor;
+    // Canvas only records scissor changes. Draws inside the same clip (e.g.
+    // the caret and text) share it until an explicit change or restore.
+    if (command.scissor.has_value()) {
+      auto scissor = command.scissor.value();
+      if (pass_data.render_area.has_value()) {
+        scissor = scissor.IntersectionOrEmpty(pass_data.render_area.value());
+      }
+      if (scissor != current_scissor) {
+        ConfigureScissor(gl, target_size, scissor);
+        current_scissor = scissor;
+      }
     }
 
     //--------------------------------------------------------------------------
