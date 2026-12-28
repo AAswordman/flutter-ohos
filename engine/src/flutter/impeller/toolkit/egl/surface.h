@@ -54,9 +54,10 @@ class Surface {
   bool Present(std::optional<IRect> frame_damage);
 
   //----------------------------------------------------------------------------
-  /// @return     Whether the surface can be presented partially, i.e. whether
-  ///             the required EGL extensions are available.
-  ///
+  /// @return     Whether partial repaint needs an engine-owned image.
+  bool NeedsBackingStoreForPartialRepaint() const;
+
+  // Whether untouched window pixels are preserved without a KHR declaration.
   bool SupportsPartialRepaint() const;
 
   //----------------------------------------------------------------------------
@@ -85,7 +86,8 @@ class Surface {
 
   PFNEGLSETDAMAGEREGIONKHRPROC set_damage_region_ = nullptr;
   PFNEGLSWAPBUFFERSWITHDAMAGEKHRPROC swap_buffers_with_damage_ = nullptr;
-  bool has_buffer_age_ = false;
+  bool has_ext_buffer_age_ = false;
+  bool has_partial_update_ = false;
 
   // KHR_partial_update requires one age query before declaring damage and
   // prohibits changing the damage region again until the next swap.

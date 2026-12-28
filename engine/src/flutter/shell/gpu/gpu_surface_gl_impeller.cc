@@ -6,15 +6,54 @@
 
 #include <memory>
 #include <optional>
+#include <utility>
 
 #include "flow/surface_frame.h"
+#include "flutter/fml/closure.h"
 #include "flutter/fml/make_copyable.h"
 #include "flutter/fml/trace_event.h"
+#include "impeller/display_list/canvas.h"
 #include "impeller/display_list/dl_dispatcher.h"
 #include "impeller/renderer/backend/gles/surface_gles.h"
 #include "impeller/typographer/backends/skia/typographer_context_skia.h"
 
 namespace flutter {
+namespace {
+
+// Keep the resolved image out of the transient render target cache. Backdrop
+// passes finish into this target before the window samples its contents.
+impeller::RenderTarget CreateBackingStore(impeller::Context& context,
+                                          impeller::ISize size) {
+  impeller::RenderTargetAllocator allocator(context.GetResourceAllocator());
+  if (context.GetCapabilities()->SupportsOffscreenMSAA()) {
+    return allocator.CreateOffscreenMSAA(context, size, 1,
+                                         "GLES Backing Store");
+  }
+  return allocator.CreateOffscreen(context, size, 1, "GLES Backing Store");
+}
+
+// Replace every window pixel, including transparent ones. DrawImage handles
+// the GL texture origin and works with a multisampled default framebuffer.
+bool RenderRetainedFrame(impeller::ContentContext& context,
+                         const impeller::RenderTarget& target,
+                         const impeller::RenderTarget& window,
+                         const sk_sp<DisplayList>& display_list) {
+  fml::ScopedCleanupClosure reset([&] { context.ResetTransientsBuffers(); });
+  if (!impeller::RenderToTarget(
+          context, target, display_list,
+          impeller::Rect::MakeSize(target.GetRenderTargetSize()),
+          /*reset_host_buffer=*/false, /*is_onscreen=*/false)) {
+    return false;
+  }
+  impeller::Canvas canvas(context, window, /*is_onscreen=*/true,
+                          /*requires_readback=*/false);
+  impeller::Paint paint;
+  paint.blend_mode = impeller::BlendMode::kSrc;
+  canvas.DrawImage(target.GetRenderTargetTexture(), {}, paint);
+  return canvas.EndReplay();
+}
+
+}  // namespace
 
 GPUSurfaceGLImpeller::GPUSurfaceGLImpeller(
     GPUSurfaceGLDelegate* delegate,
@@ -111,17 +150,36 @@ std::unique_ptr<SurfaceFrame> GPUSurfaceGLImpeller::AcquireFrame(
   if (!surface) {
     return nullptr;
   }
-  impeller::RenderTarget render_target = surface->GetRenderTarget();
+  auto framebuffer_info = delegate_->GLContextFramebufferInfo();
+  const auto& window = surface->GetRenderTarget();
+  std::weak_ptr<impeller::RenderTarget> store = fbo_info.backing_store;
+  std::shared_ptr<impeller::RenderTarget> retained;
+  if (fbo_info.backing_store) {
+    // Return the image only after a successful swap. Dropped or failed frames
+    // leave the store empty, forcing the next layer diff to cover the frame.
+    retained = std::make_shared<impeller::RenderTarget>(
+        std::exchange(*fbo_info.backing_store, impeller::RenderTarget{}));
+    const auto target_size = window.GetRenderTargetSize();
+    if (retained->GetRenderTargetSize() == target_size) {
+      framebuffer_info.existing_damage = DlIRect{};
+    } else {
+      *retained = CreateBackingStore(*impeller_context_, target_size);
+      if (!retained->IsValid() || !retained->GetDepthAttachment() ||
+          !retained->GetStencilAttachment()) {
+        return nullptr;
+      }
+      framebuffer_info.existing_damage.reset();
+    }
+  }
 
   SurfaceFrame::EncodeCallback encode_callback =
-      [aiks_context = aiks_context_,  //
-       render_target,                 //
+      [aiks_context = aiks_context_, window, store, retained,
        delegate = delegate_](SurfaceFrame& surface_frame,
-                             DlCanvas* canvas) mutable -> bool {
-    if (!aiks_context) {
+                             DlCanvas* canvas) -> bool {
+    if (!aiks_context || (retained && store.expired())) {
       return false;
     }
-
+    const auto& render_target = retained ? *retained : window;
     auto buffer_damage = surface_frame.submit_info().buffer_damage;
     if (buffer_damage.has_value()) {
       if (buffer_damage->IsEmpty()) {
@@ -140,6 +198,11 @@ std::unique_ptr<SurfaceFrame> GPUSurfaceGLImpeller::AcquireFrame(
       return false;
     }
 
+    if (retained) {
+      return RenderRetainedFrame(aiks_context->GetContentContext(), *retained,
+                                 window, display_list);
+    }
+
     // EGL partial-update damage must be declared before rendering begins.
     delegate->GLContextSetDamageRegion(buffer_damage);
     auto cull_rect =
@@ -154,13 +217,24 @@ std::unique_ptr<SurfaceFrame> GPUSurfaceGLImpeller::AcquireFrame(
   };
 
   return std::make_unique<SurfaceFrame>(
-      nullptr,                                // surface
-      delegate_->GLContextFramebufferInfo(),  // framebuffer info
-      encode_callback,                        // encode callback
-      fml::MakeCopyable([surface = std::move(surface),
-                         submit_info](const SurfaceFrame& surface_frame) {
+      nullptr,           // surface
+      framebuffer_info,  // framebuffer info
+      encode_callback,   // encode callback
+      fml::MakeCopyable([surface = std::move(surface), submit_info, store,
+                         retained](const SurfaceFrame& surface_frame) {
+        auto destination = store.lock();
+        if (retained && !destination) {
+          return false;
+        }
         *submit_info = surface_frame.submit_info();
-        return surface->Present();
+        if (!surface->Present()) {
+          return false;
+        }
+        if (destination) {
+          retained->SetRenderArea(std::nullopt);
+          *destination = *retained;
+        }
+        return true;
       }),                         // submit callback
       size,                       // frame size
       std::move(context_switch),  // context result

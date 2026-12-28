@@ -5,6 +5,7 @@
 #ifndef FLUTTER_SHELL_GPU_GPU_SURFACE_GL_DELEGATE_H_
 #define FLUTTER_SHELL_GPU_GPU_SURFACE_GL_DELEGATE_H_
 
+#include <memory>
 #include <optional>
 
 #include "flutter/common/graphics/gl_context_switch.h"
@@ -16,6 +17,10 @@
 #else
 struct GrGLInterface;
 #endif  // !SLIMPELLER
+
+namespace impeller {
+class RenderTarget;
+}  // namespace impeller
 
 namespace flutter {
 
@@ -34,6 +39,8 @@ struct GLFBOInfo {
   // The frame buffer's existing damage (i.e. damage since it was last used).
   const std::optional<DlIRect> existing_damage;
   bool is_valid = true;
+  // Per-window Impeller target. Only a successful presentation populates it.
+  std::shared_ptr<impeller::RenderTarget> backing_store;
 };
 
 // Information passed during presentation of a frame.

@@ -59,15 +59,12 @@ void Surface::InitDamageSupport() {
     return;
   }
 
-  // KHR_partial_update also defines EGL_BUFFER_AGE (same token as EXT).
-  const bool partial_update =
-      HasEGLExtension(display_, "EGL_KHR_partial_update");
-  has_buffer_age_ =
-      partial_update || HasEGLExtension(display_, "EGL_EXT_buffer_age");
-  if (!has_buffer_age_) {
+  has_ext_buffer_age_ = HasEGLExtension(display_, "EGL_EXT_buffer_age");
+  has_partial_update_ = HasEGLExtension(display_, "EGL_KHR_partial_update");
+  if (!has_ext_buffer_age_ && !has_partial_update_) {
     return;
   }
-  if (partial_update) {
+  if (has_ext_buffer_age_ && has_partial_update_) {
     set_damage_region_ = reinterpret_cast<PFNEGLSETDAMAGEREGIONKHRPROC>(
         ::eglGetProcAddress("eglSetDamageRegionKHR"));
   }
@@ -91,8 +88,17 @@ bool Surface::IsValid() const {
   return surface_ != EGL_NO_SURFACE;
 }
 
+// A swap damage hint cannot preserve the back buffer. Keep the previous
+// image separately for KHR-only windows that previously used buffer age.
+bool Surface::NeedsBackingStoreForPartialRepaint() const {
+  return has_partial_update_ && !has_ext_buffer_age_ &&
+         swap_buffers_with_damage_ != nullptr;
+}
+
+// KHR_partial_update alone leaves the entire buffer undefined when the
+// declaration is omitted or rejected. Only EXT guarantees those pixels.
 bool Surface::SupportsPartialRepaint() const {
-  return has_buffer_age_ && swap_buffers_with_damage_ != nullptr;
+  return has_ext_buffer_age_ && swap_buffers_with_damage_ != nullptr;
 }
 
 bool Surface::RectToEGL(const IRect& rect, EGLint out_rect[4]) const {

@@ -5,6 +5,7 @@
 #include "flutter/shell/platform/android/android_surface_gl_impeller.h"
 
 #include "flutter/fml/logging.h"
+#include "flutter/impeller/renderer/render_target.h"
 #include "flutter/impeller/toolkit/egl/surface.h"
 #include "flutter/shell/gpu/gpu_surface_gl_impeller.h"
 
@@ -71,6 +72,7 @@ std::unique_ptr<Surface> AndroidSurfaceGLImpeller::CreateGPUSurface(
 
 // |AndroidSurface|
 void AndroidSurfaceGLImpeller::TeardownOnScreenContext() {
+  backing_store_.reset();
   GLContextClearCurrent();
   onscreen_surface_.reset();
 }
@@ -161,6 +163,11 @@ SurfaceFrame::FramebufferInfo
 AndroidSurfaceGLImpeller::GLContextFramebufferInfo() const {
   auto info = SurfaceFrame::FramebufferInfo{};
   info.supports_readback = true;
+  if (backing_store_) {
+    // The GPU surface checks the retained image size before diffing layers.
+    info.supports_partial_repaint = true;
+    return info;
+  }
   if (android_context_->IsPartialRepaintEnabled() && onscreen_surface_ &&
       onscreen_surface_->SupportsPartialRepaint()) {
     info.supports_partial_repaint = true;
@@ -198,6 +205,9 @@ bool AndroidSurfaceGLImpeller::GLContextPresent(
   if (!onscreen_surface_) {
     return false;
   }
+  if (backing_store_) {
+    return onscreen_surface_->Present();
+  }
   return onscreen_surface_->Present(ToImpellerRect(present_info.frame_damage));
 }
 
@@ -206,6 +216,7 @@ GLFBOInfo AndroidSurfaceGLImpeller::GLContextFBO(GLFrameInfo frame_info) const {
   // FBO0 is the default window bound framebuffer in EGL environments.
   return GLFBOInfo{
       .fbo_id = 0,
+      .backing_store = backing_store_,
   };
 }
 
@@ -216,6 +227,7 @@ sk_sp<const GrGLInterface> AndroidSurfaceGLImpeller::GetGLInterface() const {
 
 bool AndroidSurfaceGLImpeller::
     RecreateOnscreenSurfaceAndMakeOnscreenContextCurrent() {
+  backing_store_.reset();
   GLContextClearCurrent();
   if (!native_window_) {
     return false;
@@ -228,6 +240,10 @@ bool AndroidSurfaceGLImpeller::
     return false;
   }
   onscreen_surface_ = std::move(onscreen_surface);
+  if (android_context_->IsPartialRepaintEnabled() &&
+      onscreen_surface_->NeedsBackingStoreForPartialRepaint()) {
+    backing_store_ = std::make_shared<impeller::RenderTarget>();
+  }
   return OnGLContextMakeCurrent();
 }
 

@@ -82,6 +82,7 @@ class AndroidSurfaceGLImpeller final : public GPUSurfaceGLDelegate,
   std::unique_ptr<impeller::egl::Surface> onscreen_surface_;
   std::unique_ptr<impeller::egl::Surface> offscreen_surface_;
   fml::RefPtr<AndroidNativeWindow> native_window_;
+  std::shared_ptr<impeller::RenderTarget> backing_store_;
 
   bool is_valid_ = false;
 
