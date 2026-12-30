@@ -45,8 +45,12 @@ std::shared_ptr<SwapchainVK> SwapchainVK::Create(
     return nullptr;
   }
 
+  const auto& vk_context = ContextVK::Cast(*context);
+  enable_msaa = enable_msaa &&
+                vk_context.GetWorkarounds().SupportsAndroidWindowMSAA();
+
   // Use AHB Swapchains if they are opted in.
-  if (ContextVK::Cast(*context).GetShouldEnableSurfaceControlSwapchain() &&
+  if (vk_context.GetShouldEnableSurfaceControlSwapchain() &&
       AHBSwapchainVK::IsAvailableOnPlatform()) {
     CreateTransactionCB callback =
         android_get_device_api_level() >= 34 ? cb : CreateTransactionCB({});
@@ -69,8 +73,7 @@ std::shared_ptr<SwapchainVK> SwapchainVK::Create(
   vk::AndroidSurfaceCreateInfoKHR surface_info;
   surface_info.setWindow(window.GetHandle());
   auto [result, surface] =
-      ContextVK::Cast(*context).GetInstance().createAndroidSurfaceKHRUnique(
-          surface_info);
+      vk_context.GetInstance().createAndroidSurfaceKHRUnique(surface_info);
   if (result != vk::Result::eSuccess) {
     VALIDATION_LOG << "Could not create KHR Android Surface: "
                    << vk::to_string(result);

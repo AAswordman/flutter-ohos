@@ -15,6 +15,11 @@ struct WorkaroundsVK {
   // area is smaller. Never let that overwrite a retained swapchain image.
   bool broken_partial_msaa_resolve = false;
 
+  // Android retains undamaged window pixels between frames. Draw directly
+  // into the swapchain on drivers where a partial MSAA resolve would require
+  // a full-size scratch image and a copy back into the window.
+  bool SupportsAndroidWindowMSAA() const { return !broken_partial_msaa_resolve; }
+
   // Adreno GPUs exhibit terrible performance when primitive
   // restart is used. This was confirmed up to Adreno 640 (Pixel 4).
   // Because this feature is fairly marginal, we disable it for _all_

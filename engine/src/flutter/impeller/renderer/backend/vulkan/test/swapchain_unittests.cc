@@ -102,6 +102,43 @@ TEST(SwapchainTest, AcquirePreservesLayoutAndConsumesSemaphoreOnce) {
   }
 }
 
+TEST(SwapchainTest, AndroidAdrenoWindowDrawsDamageDirectly) {
+  auto context =
+      MockVulkanContextBuilder()
+          .SetPhysicalPropertiesCallback(
+              [](VkPhysicalDevice, VkPhysicalDeviceProperties* props) {
+                props->vendorID = 0x5143;
+                props->deviceType = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+                constexpr std::string_view name = "Adreno (TM) 735";
+                name.copy(props->deviceName, name.size());
+              })
+          .Build();
+  EXPECT_TRUE(WorkaroundsVK{}.SupportsAndroidWindowMSAA());
+  SetSwapchainImageSize(ISize{128, 128});
+  auto chain = KHRSwapchainVK::Create(
+      context, CreateSurface(*context), ISize{128, 128},
+      context->GetWorkarounds().SupportsAndroidWindowMSAA());
+  ASSERT_TRUE(chain);
+  auto surface = chain->AcquireNextDrawable();
+  ASSERT_TRUE(surface);
+  auto target = surface->GetRenderTarget();
+  EXPECT_FALSE(target.GetColorAttachment(0).resolve_texture);
+  target.SetRenderArea(IRect::MakeXYWH(32, 64, 64, 32));
+  auto commands = context->CreateCommandBuffer();
+  auto pass = commands->CreateRenderPass(target);
+  ASSERT_TRUE(pass);
+  const auto buffer = CommandBufferVK::Cast(*commands).GetCommandBuffer();
+  const auto area = GetRenderArea(buffer);
+  EXPECT_EQ(area.offset.x, 32);
+  EXPECT_EQ(area.offset.y, 64);
+  EXPECT_EQ(area.extent.width, 64u);
+  EXPECT_EQ(area.extent.height, 32u);
+  ASSERT_TRUE(pass->EncodeCommands());
+  EXPECT_EQ(GetImageCopy(buffer).extent.width, 0u);
+  chain->AddFinalCommandBuffer(commands);
+  EXPECT_TRUE(surface->Present());
+}
+
 TEST(SwapchainTest, PartialMSAAResolveCopiesOnlyDamagedPixelsOnAdreno) {
   auto context =
       MockVulkanContextBuilder()
