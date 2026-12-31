@@ -635,6 +635,9 @@ public class FlutterJNI {
   public void onSurfaceWindowChanged(@NonNull Surface surface) {
     ensureRunningOnMainThread();
     ensureAttachedToNative();
+    if (platformViewsController2 != null) {
+      platformViewsController2.onSurfaceDestroyed();
+    }
     nativeSurfaceWindowChanged(nativeShellHolderId, surface);
   }
 
@@ -669,6 +672,9 @@ public class FlutterJNI {
     ensureRunningOnMainThread();
     ensureAttachedToNative();
     onRenderingStopped();
+    if (platformViewsController2 != null) {
+      platformViewsController2.onSurfaceDestroyed();
+    }
     nativeSurfaceDestroyed(nativeShellHolderId);
   }
 
@@ -1329,6 +1335,17 @@ public class FlutterJNI {
   // ----- End Engine Lifecycle Support ----
 
   // ----- New Platform Views ----------
+
+  /** Send changes only, including a zero vote when there is no next buffer. */
+  @UiThread
+  public void setLayerFrameRate(float rate) {
+    ensureRunningOnMainThread();
+    if (isAttached()) {
+      nativeSetLayerFrameRate(nativeShellHolderId, rate);
+    }
+  }
+
+  private native void nativeSetLayerFrameRate(long nativeShellHolderId, float rate);
 
   @SuppressWarnings("unused")
   @SuppressLint("NewApi")

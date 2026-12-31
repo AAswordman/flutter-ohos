@@ -50,6 +50,13 @@ class SwapchainVK {
 
   virtual ~SwapchainVK();
 
+#if FML_OS_ANDROID
+  /// Only a swapchain that actually presents to a child layer owns a vote.
+  virtual std::weak_ptr<android::SurfaceControl> GetFrameRateLayer() const {
+    return {};
+  }
+#endif
+
   SwapchainVK(const SwapchainVK&) = delete;
 
   SwapchainVK& operator=(const SwapchainVK&) = delete;

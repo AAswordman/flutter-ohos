@@ -95,6 +95,15 @@ bool SurfaceTransaction::SetContents(
   return true;
 }
 
+// Android 16 added AT_LEAST. Keep ABI values compatible with older NDKs.
+void SurfaceTransaction::SetFrameRate(const SurfaceControl& control, float rate) {
+  constexpr int8_t kAtLeast = 2;
+  constexpr int8_t kFixedSource = 1;
+  GetProcTable().ASurfaceTransaction_setFrameRate(
+      transaction_.get().tx, control.GetHandle(), rate,
+      android_get_device_api_level() >= 36 ? kAtLeast : kFixedSource);
+}
+
 void SurfaceTransaction::SetDamage(const SurfaceControl& control,
                                    const ARect& damage) {
   GetProcTable().ASurfaceTransaction_setDamageRegion(

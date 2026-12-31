@@ -599,6 +599,9 @@ public class FlutterView extends FrameLayout
    */
   @Override
   protected void onDetachedFromWindow() {
+    if (flutterEngine != null) {
+      flutterEngine.getPlatformViewsController2().clearFrameRate();
+    }
     if (windowInfoRepo != null && windowInfoListener != null) {
       windowInfoRepo.removeWindowLayoutInfoListener(windowInfoListener);
     }
@@ -957,6 +960,24 @@ public class FlutterView extends FrameLayout
         || super.dispatchKeyEvent(event);
   }
 
+  /** Include touches consumed by embedded platform views in the display vote. */
+  @Override
+  public boolean dispatchTouchEvent(MotionEvent event) {
+    if (flutterEngine != null) {
+      flutterEngine.getPlatformViewsController2().onFrameRateInput(event);
+    }
+    return super.dispatchTouchEvent(event);
+  }
+
+  /** Release the vote before another window becomes interactive. */
+  @Override
+  public void onWindowFocusChanged(boolean focused) {
+    super.onWindowFocusChanged(focused);
+    if (!focused && flutterEngine != null) {
+      flutterEngine.getPlatformViewsController2().clearFrameRate();
+    }
+  }
+
   /**
    * Invoked by Android when a user touch event occurs.
    *
@@ -986,6 +1007,9 @@ public class FlutterView extends FrameLayout
     boolean handled =
         isAttachedToFlutterEngine()
             && androidTouchProcessor.onGenericMotionEvent(event, getContext());
+    if (handled && event.getActionMasked() == MotionEvent.ACTION_SCROLL && flutterEngine != null) {
+      flutterEngine.getPlatformViewsController2().onFrameRateInput(event);
+    }
     return handled ? true : super.onGenericMotionEvent(event);
   }
 

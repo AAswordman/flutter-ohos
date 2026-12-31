@@ -31,6 +31,11 @@ class AHBSwapchainVK final : public SwapchainVK {
   static bool IsAvailableOnPlatform();
 
   // |SwapchainVK|
+  std::weak_ptr<android::SurfaceControl> GetFrameRateLayer() const override {
+    return surface_control_;
+  }
+
+  // |SwapchainVK|
   ~AHBSwapchainVK() override;
 
   AHBSwapchainVK(const AHBSwapchainVK&) = delete;

@@ -6,6 +6,7 @@ package io.flutter.plugin.platform;
 
 import static io.flutter.Build.API_LEVELS;
 
+import android.app.Activity;
 import android.content.Context;
 import android.graphics.PixelFormat;
 import android.os.Build;
@@ -14,13 +15,17 @@ import android.os.Looper;
 import android.util.SparseArray;
 import android.view.AttachedSurfaceControl;
 import android.view.Choreographer;
+import android.view.Display;
 import android.view.MotionEvent;
 import android.view.MotionEvent.PointerCoords;
 import android.view.MotionEvent.PointerProperties;
 import android.view.Surface;
 import android.view.SurfaceControl;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
 import android.widget.FrameLayout;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -41,6 +46,7 @@ import io.flutter.embedding.engine.systemchannels.PlatformViewTouch;
 import io.flutter.embedding.engine.systemchannels.PlatformViewsChannel;
 import io.flutter.embedding.engine.systemchannels.PlatformViewsChannel2;
 import io.flutter.plugin.editing.TextInputPlugin;
+import io.flutter.util.ViewUtils;
 import io.flutter.view.AccessibilityBridge;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -87,6 +93,144 @@ public class PlatformViewsController2 implements PlatformViewsAccessibilityDeleg
 
   private final ArrayDeque<FrameOperation> deferredOperations = new ArrayDeque<>();
   private final Handler mainHandler = new Handler(Looper.getMainLooper());
+  // The platform thread owns both routes. A Java transaction alone does not
+  // imply that the main window has an active SurfaceControl swapchain.
+  private float layerFrameRate;
+  private boolean hasLayer;
+  private int requestedMode;
+  private int highMode;
+  private float highRate;
+  private float normalRate;
+  private float previousX;
+  private float previousY;
+  private long previousTime;
+  private final Runnable endBoost = this::clearFrameRate;
+
+  /** Avoid per-frame JNI calls and release the layer even when rendering stops. */
+  private void setLayerRate(float rate) {
+    if (rate != layerFrameRate && flutterJNI != null) {
+      flutterJNI.setLayerFrameRate(rate);
+      layerFrameRate = rate;
+    }
+  }
+
+  /** Transfer an in-progress gesture when the first native buffer reaches the platform. */
+  @RequiresApi(API_LEVELS.API_34)
+  private void onLayerFrame() {
+    if (!hasLayer && flutterView != null && flutterJNI != null
+        && flutterJNI.isAttached() && isHcppEnabled()) {
+      hasLayer = true;
+      if (highMode != 0) {
+        setWindowMode(0);
+        setLayerRate(highRate);
+      }
+    }
+  }
+
+  /** Resolve rates once per gesture, using only modes with matching physical dimensions. */
+  @RequiresApi(API_LEVELS.API_23)
+  private void prepareRates(Display display) {
+    Display.Mode current = display.getMode();
+    Display.Mode fastest = current;
+    for (Display.Mode mode : display.getSupportedModes()) {
+      if (mode.getPhysicalWidth() == current.getPhysicalWidth()
+          && mode.getPhysicalHeight() == current.getPhysicalHeight()
+          && mode.getRefreshRate() > fastest.getRefreshRate()) {
+        fastest = mode;
+      }
+    }
+    highMode = fastest.getModeId();
+    highRate = fastest.getRefreshRate();
+    normalRate = highRate;
+    if (Build.VERSION.SDK_INT >= API_LEVELS.API_36 && display.hasArrSupport()) {
+      highRate = Math.min(highRate, display.getSuggestedFrameRate(Display.FRAME_RATE_CATEGORY_HIGH));
+      normalRate = Math.min(highRate, display.getSuggestedFrameRate(Display.FRAME_RATE_CATEGORY_NORMAL));
+    }
+  }
+
+  /** Boost direct interaction and allow the normal ARR category for slow drags. */
+  @UiThread
+  public void onFrameRateInput(MotionEvent event) {
+    if (Build.VERSION.SDK_INT < API_LEVELS.API_23 || flutterView == null
+        || !flutterView.hasWindowFocus() || flutterView.getDisplay() == null) {
+      return;
+    }
+    int action = event.getActionMasked();
+    if (action == MotionEvent.ACTION_CANCEL) {
+      clearFrameRate();
+      return;
+    }
+    if (action == MotionEvent.ACTION_DOWN || highMode == 0) {
+      prepareRates(flutterView.getDisplay());
+      previousTime = 0;
+    }
+    long elapsed = event.getEventTime() - previousTime;
+    boolean slow = false;
+    if (normalRate < highRate && action == MotionEvent.ACTION_MOVE && previousTime != 0
+        && elapsed > 0 && event.getPointerCount() == 1) {
+      double distance = Math.hypot(event.getX() - previousX, event.getY() - previousY);
+      int minFling = ViewConfiguration.get(flutterView.getContext()).getScaledMinimumFlingVelocity();
+      slow = distance * 1000 < (double) minFling * elapsed;
+    }
+    previousTime = event.getEventTime();
+    previousX = event.getX();
+    previousY = event.getY();
+    if (hasLayer) {
+      setWindowMode(0);
+      setLayerRate(slow ? normalRate : highRate);
+    } else {
+      setWindowMode(highMode);
+    }
+    mainHandler.removeCallbacks(endBoost);
+    mainHandler.postDelayed(endBoost, ViewConfiguration.getDoubleTapTimeout());
+  }
+
+  /** Only change a window preference that this controller owns. */
+  @RequiresApi(API_LEVELS.API_23)
+  private void setWindowMode(int id) {
+    if ((id == 0 && requestedMode == 0) || flutterView == null) {
+      return;
+    }
+    Activity activity = ViewUtils.getActivity(flutterView.getContext());
+    if (activity == null) {
+      return;
+    }
+    Window window = activity.getWindow();
+    WindowManager.LayoutParams params = window.getAttributes();
+    if (params.preferredDisplayModeId == id) {
+      if (id == 0) {
+        requestedMode = 0;
+      }
+      return;
+    }
+    if (params.preferredDisplayModeId == requestedMode || params.preferredDisplayModeId == 0) {
+      params.preferredDisplayModeId = id;
+      window.setAttributes(params);
+      requestedMode = id;
+    } else {
+      requestedMode = 0;
+    }
+  }
+
+  /** Withdraw our vote when interaction ends or the owning view loses focus. */
+  @UiThread
+  public void clearFrameRate() {
+    mainHandler.removeCallbacks(endBoost);
+    setLayerRate(0);
+    highMode = 0;
+    if (Build.VERSION.SDK_INT >= API_LEVELS.API_23) {
+      setWindowMode(0);
+    }
+  }
+
+  // A direct submit with no usable timeline waits for a commit signal before
+  // publishing the next batch. Never block raster or the platform thread.
+  private boolean awaitingCommit;
+  private long commitSequence;
+  private int surfaceGeneration;
+  private boolean timelineRequested;
+  private long timelineId;
+  private long deadlineNanos;
   private boolean stagedForDraw;
   private boolean traversalStarted;
   private final Runnable afterTraversal = this::finishTraversal;
@@ -121,20 +265,29 @@ public class PlatformViewsController2 implements PlatformViewsAccessibilityDeleg
     if (traversalStarted) {
       finishTraversal();
     }
-    return stagedForDraw;
+    return stagedForDraw || awaitingCommit;
   }
 
   private void finishTraversal() {
     mainHandler.removeCallbacks(afterTraversal);
     stagedForDraw = false;
     traversalStarted = false;
-    while (!stagedForDraw && !deferredOperations.isEmpty()) {
+    drainOperations();
+  }
+
+  /** Preserve the order of view mutations and their corresponding buffers. */
+  private void drainOperations() {
+    while (!stagedForDraw && !awaitingCommit && !deferredOperations.isEmpty()) {
       deferredOperations.removeFirst().run();
     }
   }
 
   private void cancelTraversal() {
-    if (stagedForDraw) {
+    ++surfaceGeneration;
+    timelineRequested = false;
+    deadlineNanos = 0;
+    if (stagedForDraw || awaitingCommit) {
+      awaitingCommit = false;
       Choreographer.getInstance().removeFrameCallback(traversalCallback);
       mainHandler.removeCallbacks(afterTraversal);
       stagedForDraw = false;
@@ -346,6 +499,8 @@ public class PlatformViewsController2 implements PlatformViewsAccessibilityDeleg
    * fragment needs to be displayed, a new Flutter view is created, so attachToView is called again.
    */
   public void detachFromView() {
+    clearFrameRate();
+    hasLayer = false;
     cancelTraversal();
     // Remove wrapper for platform views that are composed at the view hierarchy level.
     for (int index = 0; index < platformViewParent.size(); index++) {
@@ -409,6 +564,8 @@ public class PlatformViewsController2 implements PlatformViewsAccessibilityDeleg
    * PlatformViewsController} detaches from JNI.
    */
   public void onDetachedFromJNI() {
+    clearFrameRate();
+    hasLayer = false;
     cancelTraversal();
     if (Build.VERSION.SDK_INT >= API_LEVELS.API_34) {
       final SurfaceControl.Transaction spare = spareTransaction.getAndSet(null);
@@ -670,6 +827,9 @@ public class PlatformViewsController2 implements PlatformViewsAccessibilityDeleg
     if (frame == null || (!frame.isPresent() && overlaySurfaceControl == null)) {
       return;
     }
+    if (frame.isPresent()) {
+      onLayerFrame();
+    }
     final SurfaceControl.Transaction transaction = frame.orElseGet(SurfaceControl.Transaction::new);
     final AttachedSurfaceControl root =
         flutterView == null ? null : flutterView.getRootSurfaceControl();
@@ -737,6 +897,7 @@ public class PlatformViewsController2 implements PlatformViewsAccessibilityDeleg
     if (frame == null || !frame.isPresent()) {
       return;
     }
+    onLayerFrame();
     final SurfaceControl.Transaction transaction = frame.get();
     if (shouldDefer()) {
       deferTransaction(transaction, () -> applyDirectly(transaction));
@@ -745,8 +906,46 @@ public class PlatformViewsController2 implements PlatformViewsAccessibilityDeleg
     applyDirectly(transaction);
   }
 
+  /** Capture the next preferred timeline without delaying the current submission. */
+  @RequiresApi(API_LEVELS.API_34)
+  private void prepareDirectSubmit(SurfaceControl.Transaction transaction) {
+    final int generation = surfaceGeneration;
+    if (!timelineRequested) {
+      timelineRequested = true;
+      Choreographer.getInstance().postVsyncCallback(data -> {
+        if (generation == surfaceGeneration) {
+          timelineRequested = false;
+          Choreographer.FrameTimeline timeline = data.getPreferredFrameTimeline();
+          timelineId = timeline.getVsyncId();
+          deadlineNanos = timeline.getDeadlineNanos();
+          // A delayed binder callback must not hold subsequent frames indefinitely.
+          if (awaitingCommit) {
+            awaitingCommit = false;
+            drainOperations();
+          }
+        }
+      });
+    }
+    if (deadlineNanos > System.nanoTime() && timelineId >= 0) {
+      transaction.setFrameTimeline(timelineId);
+      deadlineNanos = 0;
+      return;
+    }
+    awaitingCommit = true;
+    final long sequence = ++commitSequence;
+    transaction.addTransactionCommittedListener(mainHandler::post, () -> {
+      if (generation == surfaceGeneration && awaitingCommit && sequence == commitSequence) {
+        awaitingCommit = false;
+        drainOperations();
+      }
+    });
+  }
+
   @RequiresApi(API_LEVELS.API_34)
   private void applyDirectly(SurfaceControl.Transaction transaction) {
+    if (flutterView != null && flutterView.isAttachedToWindow()) {
+      prepareDirectSubmit(transaction);
+    }
     // apply() clears the transaction. The submitted buffer still belongs to
     // SurfaceFlinger until its release fence signals. Never recycle a transaction
     // handed to applyTransactionOnDraw, which transfers ownership to ViewRoot.
@@ -763,6 +962,15 @@ public class PlatformViewsController2 implements PlatformViewsAccessibilityDeleg
    */
   @UiThread
   public void onSurfaceCreated() {
+    onSurfaceDestroyed();
+  }
+
+  /** Discard the previous output route before replacing the native window. */
+  @UiThread
+  public void onSurfaceDestroyed() {
+    cancelTraversal();
+    clearFrameRate();
+    hasLayer = false;
     overlayAttached = false;
   }
 

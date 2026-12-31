@@ -421,6 +421,14 @@ static void UpdateDisplayMetrics(JNIEnv* env,
   ANDROID_SHELL_HOLDER->UpdateDisplayMetrics();
 }
 
+// Forward a changed vote from the attached Flutter view.
+static void SetLayerFrameRate(JNIEnv* env,
+                              jobject jcaller,
+                              jlong shell_holder,
+                              jfloat rate) {
+  ANDROID_SHELL_HOLDER->GetPlatformView()->SetLayerFrameRate(rate);
+}
+
 static bool IsSurfaceControlEnabled(JNIEnv* env,
                                     jobject jcaller,
                                     jlong shell_holder) {
@@ -916,6 +924,11 @@ bool RegisterApi(JNIEnv* env) {
           .name = "nativeUpdateDisplayMetrics",
           .signature = "(J)V",
           .fnPtr = reinterpret_cast<void*>(&UpdateDisplayMetrics),
+      },
+      {
+          .name = "nativeSetLayerFrameRate",
+          .signature = "(JF)V",
+          .fnPtr = reinterpret_cast<void*>(&SetLayerFrameRate),
       },
       {
           .name = "nativeIsSurfaceControlEnabled",

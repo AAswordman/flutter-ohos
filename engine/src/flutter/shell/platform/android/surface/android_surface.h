@@ -27,6 +27,9 @@ class AndroidSurface {
 
   virtual bool IsValid() const = 0;
 
+  /// Only surfaces backed by a SurfaceControl child have a layer rate.
+  virtual void SetLayerFrameRate(float /*rate*/) {}
+
   virtual void TeardownOnScreenContext() = 0;
 
   virtual std::unique_ptr<Surface> CreateGPUSurface(

@@ -76,6 +76,7 @@ void ASurfaceTransaction_setBufferWithRelease(ASurfaceTransaction*,
   INVOKE(ASurfaceTransaction_setBufferWithRelease, 36)               \
   INVOKE(ASurfaceTransaction_setColor, 29)                         \
   INVOKE(ASurfaceTransaction_setDamageRegion, 29)                  \
+  INVOKE(ASurfaceTransaction_setFrameRate, 30)                     \
   INVOKE(ASurfaceTransaction_setOnComplete, 29)                    \
   INVOKE(ASurfaceTransactionStats_getPreviousReleaseFenceFd, 29)   \
   INVOKE(ASurfaceTransaction_fromJava, 34)                         \

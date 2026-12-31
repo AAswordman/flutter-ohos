@@ -30,11 +30,29 @@ AndroidSurfaceVKImpeller::AndroidSurfaceVKImpeller(
 
 AndroidSurfaceVKImpeller::~AndroidSurfaceVKImpeller() = default;
 
+// Apply rate-only transactions even if Flutter has stopped drawing. The
+// render thread owns the swapchain and never publishes a native handle to Java.
+void AndroidSurfaceVKImpeller::SetLayerFrameRate(float rate) {
+  auto layer = frame_rate_layer_.lock();
+  if (!layer || !layer->IsValid() ||
+      !impeller::android::GetProcTable().ASurfaceTransaction_setFrameRate) {
+    return;
+  }
+  impeller::android::SurfaceTransaction transaction;
+  if (transaction.IsValid()) {
+    transaction.SetFrameRate(*layer, rate);
+    if (!transaction.Apply()) {
+      FML_LOG(ERROR) << "Could not apply SurfaceControl frame rate";
+    }
+  }
+}
+
 bool AndroidSurfaceVKImpeller::IsValid() const {
   return is_valid_;
 }
 
 void AndroidSurfaceVKImpeller::TeardownOnScreenContext() {
+  frame_rate_layer_.reset();
   surface_context_vk_->TeardownSwapchain();
   native_window_ = nullptr;
 }
@@ -107,7 +125,9 @@ bool AndroidSurfaceVKImpeller::SetNativeWindow(
           surface_context_vk_->GetParent()),
       window->handle(), cb);
 
-  if (surface_context_vk_->SetSwapchain(std::move(swapchain))) {
+  frame_rate_layer_.reset();
+  if (swapchain && surface_context_vk_->SetSwapchain(swapchain)) {
+    frame_rate_layer_ = swapchain->GetFrameRateLayer();
     native_window_ = std::move(window);
     return true;
   }

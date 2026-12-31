@@ -38,6 +38,9 @@ class AndroidSurfaceDynamicImpeller : public AndroidSurface {
       GrDirectContext* gr_context) override;
 
   // |AndroidSurface|
+  void SetLayerFrameRate(float rate) override;
+
+  // |AndroidSurface|
   void TeardownOnScreenContext() override;
 
   // |AndroidSurface|

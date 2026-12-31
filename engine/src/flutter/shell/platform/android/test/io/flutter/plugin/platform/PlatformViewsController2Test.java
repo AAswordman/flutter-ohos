@@ -15,6 +15,7 @@ import android.graphics.SurfaceTexture;
 import android.media.Image;
 import android.util.SparseArray;
 import android.view.AttachedSurfaceControl;
+import android.view.Display;
 import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.SurfaceControl;
@@ -62,6 +63,90 @@ import org.robolectric.shadows.ShadowSurfaceView;
 
 @RunWith(AndroidJUnit4.class)
 public class PlatformViewsController2Test {
+  /** Supply display modes without invoking hidden Android constructors. */
+  private static Display.Mode mode(int id, int width, int height, float rate) {
+    return org.robolectric.shadows.ShadowDisplayManager.ModeBuilder.modeBuilder(id)
+        .setWidth(width)
+        .setHeight(height)
+        .setRefreshRate(rate)
+        .build();
+  }
+
+  /** The first layer replaces our window preference, never a preference owned by the host. */
+  @Test
+  @Config(sdk = 34)
+  public void transfersWindowVoteOnlyAfterLayerPresentation() {
+    PlatformViewsController2 controller = new PlatformViewsController2();
+    FlutterView view = mock(FlutterView.class);
+    FlutterJNI jni = mock(FlutterJNI.class);
+    when(jni.isAttached()).thenReturn(true);
+    when(jni.IsSurfaceControlEnabled()).thenReturn(true);
+    controller.setFlutterJNI(jni);
+    android.app.Activity activity = org.robolectric.Robolectric.buildActivity(android.app.Activity.class)
+        .setup().get();
+    Display display = org.robolectric.shadows.ShadowDisplay.getDefaultDisplay();
+    int id = display.getMode().getModeId();
+    org.robolectric.shadows.ShadowDisplayManager.setSupportedModes(
+        display.getDisplayId(), mode(id, 1080, 2400, 60f), mode(id + 1, 1080, 2400, 120f));
+    when(view.hasWindowFocus()).thenReturn(true);
+    when(view.getDisplay()).thenReturn(display);
+    when(view.getContext()).thenReturn(activity);
+    controller.attachToView(view);
+    MotionEvent down = MotionEvent.obtain(0, 0, MotionEvent.ACTION_DOWN, 0, 0, 0);
+    controller.createTransaction();
+    controller.onFrameRateInput(down);
+    assertEquals(id + 1, activity.getWindow().getAttributes().preferredDisplayModeId);
+    verify(jni, never()).setLayerFrameRate(anyFloat());
+    controller.swapTransactions();
+    controller.applyTransactions();
+    assertEquals(0, activity.getWindow().getAttributes().preferredDisplayModeId);
+    verify(jni).setLayerFrameRate(120f);
+    controller.onSurfaceDestroyed();
+    verify(jni).setLayerFrameRate(0f);
+    activity.getWindow().getAttributes().preferredDisplayModeId = id;
+    controller.onFrameRateInput(down);
+    controller.clearFrameRate();
+    assertEquals(id, activity.getWindow().getAttributes().preferredDisplayModeId);
+    down.recycle();
+    controller.detachFromView();
+    controller.onDetachedFromJNI();
+  }
+
+  /** A layer receives the fastest same-resolution mode only while input is active. */
+  @Test
+  @Config(sdk = 34)
+  public void layerVoteFollowsInputAndExpires() {
+    PlatformViewsController2 controller = new PlatformViewsController2();
+    FlutterView view = mock(FlutterView.class);
+    Display display = org.robolectric.shadows.ShadowDisplay.getDefaultDisplay();
+    int id = display.getMode().getModeId();
+    org.robolectric.shadows.ShadowDisplayManager.setSupportedModes(
+        display.getDisplayId(), mode(id, 1080, 2400, 60f), mode(id + 1, 1080, 2400, 120f),
+        mode(id + 2, 720, 1600, 144f));
+    when(view.hasWindowFocus()).thenReturn(true);
+    when(view.getDisplay()).thenReturn(display);
+    FlutterJNI jni = mock(FlutterJNI.class);
+    when(jni.isAttached()).thenReturn(true);
+    when(jni.IsSurfaceControlEnabled()).thenReturn(true);
+    controller.setFlutterJNI(jni);
+    controller.attachToView(view);
+    controller.createTransaction();
+    controller.swapTransactions();
+    controller.applyTransactions();
+    MotionEvent down = MotionEvent.obtain(0, 0, MotionEvent.ACTION_DOWN, 0, 0, 0);
+    controller.onFrameRateInput(down);
+    controller.onFrameRateInput(down);
+    verify(jni).setLayerFrameRate(120f);
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+        .idleFor(java.time.Duration.ofMillis(android.view.ViewConfiguration.getDoubleTapTimeout()));
+    verify(jni).setLayerFrameRate(0f);
+    controller.onFrameRateInput(down);
+    controller.detachFromView();
+    verify(jni, times(2)).setLayerFrameRate(0f);
+    down.recycle();
+    controller.onDetachedFromJNI();
+  }
+
   @Test
   @Config(sdk = 34)
   public void emptyFramePreservesOrderAndOnlyAppliedTransactionsAreReused() {

@@ -89,6 +89,9 @@ class SurfaceTransaction {
       fml::UniqueFD acquire_fence = {},
       std::function<void(fml::UniqueFD)> release = {});
 
+  /// Set the layer vote, including zero when no new buffer is expected.
+  void SetFrameRate(const SurfaceControl& control, float rate);
+
   void SetDamage(const SurfaceControl& control, const ARect& damage);
 
   //----------------------------------------------------------------------------

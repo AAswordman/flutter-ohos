@@ -238,6 +238,15 @@ void PlatformViewAndroid::NotifyDestroyed() {
   }
 }
 
+// Use the main surface only. Platform view overlays do not vote independently.
+void PlatformViewAndroid::SetLayerFrameRate(float rate) {
+  if (android_surface_) {
+    fml::TaskRunner::RunNowOrPostTask(
+        task_runners_.GetRasterTaskRunner(),
+        [surface = android_surface_, rate]() { surface->SetLayerFrameRate(rate); });
+  }
+}
+
 void PlatformViewAndroid::NotifyChanged(const DlISize& size) {
   if (!android_surface_) {
     return;

@@ -124,6 +124,9 @@ class PlatformViewAndroid final : public PlatformView {
   /// @brief Whether the SurfaceControl based swapchain is enabled and active.
   bool IsSurfaceControlEnabled() const;
 
+  /// Serialize frame rate changes with window replacement on raster.
+  void SetLayerFrameRate(float rate);
+
   // |PlatformView|
   void SetupImpellerContext() override;
 

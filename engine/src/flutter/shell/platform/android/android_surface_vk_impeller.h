@@ -14,6 +14,10 @@
 #include "flutter/shell/platform/android/surface/android_surface.h"
 #include "shell/gpu/gpu_surface_vulkan_impeller.h"
 
+namespace impeller::android {
+class SurfaceControl;
+}
+
 namespace flutter {
 
 class AndroidSurfaceVKImpeller : public AndroidSurface {
@@ -29,6 +33,9 @@ class AndroidSurfaceVKImpeller : public AndroidSurface {
   // |AndroidSurface|
   std::unique_ptr<Surface> CreateGPUSurface(
       GrDirectContext* gr_context) override;
+
+  // |AndroidSurface|
+  void SetLayerFrameRate(float rate) override;
 
   // |AndroidSurface|
   void TeardownOnScreenContext() override;
@@ -53,6 +60,7 @@ class AndroidSurfaceVKImpeller : public AndroidSurface {
  private:
   std::shared_ptr<impeller::SurfaceContextVK> surface_context_vk_;
   fml::RefPtr<AndroidNativeWindow> native_window_;
+  std::weak_ptr<impeller::android::SurfaceControl> frame_rate_layer_;
   bool is_valid_ = false;
 
   FML_DISALLOW_COPY_AND_ASSIGN(AndroidSurfaceVKImpeller);

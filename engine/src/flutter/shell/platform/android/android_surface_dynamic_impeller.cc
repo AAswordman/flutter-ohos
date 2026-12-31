@@ -16,6 +16,13 @@ AndroidSurfaceDynamicImpeller::AndroidSurfaceDynamicImpeller(
 
 AndroidSurfaceDynamicImpeller::~AndroidSurfaceDynamicImpeller() = default;
 
+// Route the vote only to the active window backend.
+void AndroidSurfaceDynamicImpeller::SetLayerFrameRate(float rate) {
+  if (vulkan_surface_) {
+    vulkan_surface_->SetLayerFrameRate(rate);
+  }
+}
+
 bool AndroidSurfaceDynamicImpeller::IsValid() const {
   return true;
 }
