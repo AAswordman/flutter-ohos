@@ -9,6 +9,7 @@
 #define EGL_EGLEXT_PROTOTYPES
 #include <EGL/eglext.h>
 #include <android/api-level.h>
+#include <android/choreographer.h>
 #include <android/hardware_buffer.h>
 #include <android/hardware_buffer_jni.h>
 #include <android/surface_control.h>
@@ -52,6 +53,14 @@ void ASurfaceTransaction_setBufferWithRelease(ASurfaceTransaction*,
   _Pragma("GCC diagnostic ignored \"-Wdeprecated-declarations\"")  \
   INVOKE(AChoreographer_postFrameCallback, 24)                     \
   _Pragma("GCC diagnostic pop")                                    \
+  INVOKE(AChoreographer_postVsyncCallback, 33) \
+  INVOKE(AChoreographerFrameCallbackData_getFrameTimeNanos, 33) \
+  INVOKE(AChoreographerFrameCallbackData_getPreferredFrameTimelineIndex, 33) \
+  INVOKE(AChoreographerFrameCallbackData_getFrameTimelineVsyncId, 33) \
+  INVOKE(AChoreographerFrameCallbackData_getFrameTimelineDeadlineNanos, 33) \
+  INVOKE(AChoreographerFrameCallbackData_getFrameTimelineExpectedPresentationTimeNanos, 33) \
+  INVOKE(ASurfaceTransaction_setFrameTimeline, 33) \
+  INVOKE(ASurfaceTransaction_setEnableBackPressure, 31) \
   INVOKE(AChoreographer_postFrameCallback64, 29)                   \
   INVOKE(AHardwareBuffer_acquire, 26)                              \
   INVOKE(AHardwareBuffer_allocate, 26)                             \

@@ -163,6 +163,11 @@ bool SurfaceControlSwapchain::Present(
   if (!acquired_) {
     return false;
   }
+  // Set the persistent flag atomically with this layer's first buffer.
+  if (presents_ == 0 &&
+      GetProcTable().ASurfaceTransaction_setEnableBackPressure) {
+    transaction.EnableBackPressure(*control);
+  }
   const bool per_buffer =
       GetProcTable().ASurfaceTransaction_setBufferWithRelease.IsAvailable();
   auto release = MakeReleaseCallback(per_buffer);

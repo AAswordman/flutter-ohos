@@ -8,6 +8,7 @@
 #include <mutex>
 
 #include "flutter/common/settings.h"
+#include "flutter/flow/frame_timeline.h"
 #include "flutter/flow/raster_cache.h"
 #include "flutter/fml/macros.h"
 #include "flutter/fml/status.h"
@@ -42,7 +43,10 @@ class FrameTimingsRecorder {
   };
 
   /// Default constructor, initializes the recorder with State::kUninitialized.
-  FrameTimingsRecorder();
+  explicit FrameTimingsRecorder(FrameTimeline timeline = {});
+
+  /// Returns the target captured at the start of this frame.
+  FrameTimeline GetFrameTimeline() const { return timeline_; }
 
   /// Constructor with a pre-populated frame number.
   explicit FrameTimingsRecorder(uint64_t frame_number);
@@ -145,6 +149,7 @@ class FrameTimingsRecorder {
   const uint64_t frame_number_;
   const std::string frame_number_trace_arg_val_;
 
+  FrameTimeline timeline_;
   fml::TimePoint vsync_start_;
   fml::TimePoint vsync_target_;
   fml::TimePoint build_start_;

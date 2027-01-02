@@ -88,6 +88,11 @@ public class PlatformViewsController2 implements PlatformViewsAccessibilityDeleg
   // platform thread, keep the view mutations with that batch until ViewRoot
   // has drawn the preceding frame (flutter/flutter#194591).
   private interface FrameOperation extends Runnable {
+    /** Only distinct live direct frames may overlap a pending commit. */
+    default boolean canPipeline() {
+      return false;
+    }
+
     default void detach() {}
   }
 
@@ -223,14 +228,11 @@ public class PlatformViewsController2 implements PlatformViewsAccessibilityDeleg
     }
   }
 
-  // A direct submit with no usable timeline waits for a commit signal before
-  // publishing the next batch. Never block raster or the platform thread.
-  private boolean awaitingCommit;
-  private long commitSequence;
+  // Commit callbacks and the queue run on the platform thread. A deadline is
+  // admission information only, never evidence that an earlier frame committed.
+  private int pendingCommits;
+  private long lastPresentationNanos;
   private int surfaceGeneration;
-  private boolean timelineRequested;
-  private long timelineId;
-  private long deadlineNanos;
   private boolean stagedForDraw;
   private boolean traversalStarted;
   private final Runnable afterTraversal = this::finishTraversal;
@@ -265,7 +267,7 @@ public class PlatformViewsController2 implements PlatformViewsAccessibilityDeleg
     if (traversalStarted) {
       finishTraversal();
     }
-    return stagedForDraw || awaitingCommit;
+    return stagedForDraw || pendingCommits != 0;
   }
 
   private void finishTraversal() {
@@ -277,17 +279,19 @@ public class PlatformViewsController2 implements PlatformViewsAccessibilityDeleg
 
   /** Preserve the order of view mutations and their corresponding buffers. */
   private void drainOperations() {
-    while (!stagedForDraw && !awaitingCommit && !deferredOperations.isEmpty()) {
+    while (!stagedForDraw && !deferredOperations.isEmpty()) {
+      if (pendingCommits != 0 && !deferredOperations.getFirst().canPipeline()) {
+        return;
+      }
       deferredOperations.removeFirst().run();
     }
   }
 
   private void cancelTraversal() {
     ++surfaceGeneration;
-    timelineRequested = false;
-    deadlineNanos = 0;
-    if (stagedForDraw || awaitingCommit) {
-      awaitingCommit = false;
+    pendingCommits = 0;
+    lastPresentationNanos = 0;
+    if (stagedForDraw || !deferredOperations.isEmpty()) {
       Choreographer.getInstance().removeFrameCallback(traversalCallback);
       mainHandler.removeCallbacks(afterTraversal);
       stagedForDraw = false;
@@ -891,60 +895,72 @@ public class PlatformViewsController2 implements PlatformViewsAccessibilityDeleg
     return tx;
   }
 
+  /** Attach the target captured by the native callback to its sealed frame. */
   @RequiresApi(API_LEVELS.API_34)
-  public void applyTransactions() {
+  public void applyTransactions(long vsyncId, long deadlineNanos, long presentationNanos) {
     final Optional<SurfaceControl.Transaction> frame = frames.poll();
     if (frame == null || !frame.isPresent()) {
       return;
     }
     onLayerFrame();
-    final SurfaceControl.Transaction transaction = frame.get();
-    if (shouldDefer()) {
-      deferTransaction(transaction, () -> applyDirectly(transaction));
-      return;
-    }
-    applyDirectly(transaction);
+    submitDirect(frame.get(), vsyncId, deadlineNanos, presentationNanos);
   }
 
-  /** Capture the next preferred timeline without delaying the current submission. */
+  /** Maintain FIFO order across direct submissions and ViewRoot operations. */
+  @VisibleForTesting
   @RequiresApi(API_LEVELS.API_34)
-  private void prepareDirectSubmit(SurfaceControl.Transaction transaction) {
-    final int generation = surfaceGeneration;
-    if (!timelineRequested) {
-      timelineRequested = true;
-      Choreographer.getInstance().postVsyncCallback(data -> {
-        if (generation == surfaceGeneration) {
-          timelineRequested = false;
-          Choreographer.FrameTimeline timeline = data.getPreferredFrameTimeline();
-          timelineId = timeline.getVsyncId();
-          deadlineNanos = timeline.getDeadlineNanos();
-          // A delayed binder callback must not hold subsequent frames indefinitely.
-          if (awaitingCommit) {
-            awaitingCommit = false;
-            drainOperations();
-          }
+  void submitDirect(SurfaceControl.Transaction transaction, long vsyncId,
+      long deadlineNanos, long presentationNanos) {
+    if (shouldDefer() && (stagedForDraw || !deferredOperations.isEmpty()
+        || !canPipelineDirect(vsyncId, deadlineNanos, presentationNanos))) {
+      deferredOperations.addLast(new FrameOperation() {
+        @Override
+        public boolean canPipeline() {
+          return canPipelineDirect(vsyncId, deadlineNanos, presentationNanos);
+        }
+
+        @Override
+        public void run() {
+          applyDirectly(transaction, vsyncId, deadlineNanos, presentationNanos);
+        }
+
+        @Override
+        public void detach() {
+          transaction.apply();
+          transaction.close();
         }
       });
-    }
-    if (deadlineNanos > System.nanoTime() && timelineId >= 0) {
-      transaction.setFrameTimeline(timelineId);
-      deadlineNanos = 0;
       return;
     }
-    awaitingCommit = true;
-    final long sequence = ++commitSequence;
-    transaction.addTransactionCommittedListener(mainHandler::post, () -> {
-      if (generation == surfaceGeneration && awaitingCommit && sequence == commitSequence) {
-        awaitingCommit = false;
-        drainOperations();
-      }
-    });
+    applyDirectly(transaction, vsyncId, deadlineNanos, presentationNanos);
   }
 
+  /** Keep at most the current and next display target in flight. */
+  private boolean canPipelineDirect(long vsyncId, long deadlineNanos, long presentationNanos) {
+    return pendingCommits == 1 && lastPresentationNanos > 0
+        && presentationNanos > lastPresentationNanos && vsyncId >= 0
+        && deadlineNanos > System.nanoTime();
+  }
+
+  /** Release capacity only after SurfaceFlinger has committed this surface's transaction. */
   @RequiresApi(API_LEVELS.API_34)
-  private void applyDirectly(SurfaceControl.Transaction transaction) {
+  private void applyDirectly(SurfaceControl.Transaction transaction, long vsyncId,
+      long deadlineNanos, long presentationNanos) {
     if (flutterView != null && flutterView.isAttachedToWindow()) {
-      prepareDirectSubmit(transaction);
+      final boolean timed = flutterJNI != null && vsyncId >= 0
+          && deadlineNanos > System.nanoTime() && presentationNanos > lastPresentationNanos;
+      if (timed) {
+        flutterJNI.setFrameTimeline(transaction, vsyncId);
+      }
+      lastPresentationNanos = timed ? presentationNanos : 0;
+      final int generation = surfaceGeneration;
+      pendingCommits++;
+      transaction.addTransactionCommittedListener(mainHandler::post, () -> {
+        if (generation == surfaceGeneration) {
+          pendingCommits--;
+          drainOperations();
+        }
+      });
     }
     // apply() clears the transaction. The submitted buffer still belongs to
     // SurfaceFlinger until its release fence signals. Never recycle a transaction

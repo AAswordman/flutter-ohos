@@ -81,7 +81,7 @@ static jfieldID g_jni_shell_holder_field = nullptr;
   V(g_create_transaction_method, createTransaction,                           \
     "()Landroid/view/SurfaceControl$Transaction;")                            \
   V(g_swap_transaction_method, swapTransactions, "()V")                       \
-  V(g_apply_transaction_method, applyTransactions, "()V")                     \
+  V(g_apply_transaction_method, applyTransactions, "(JJJ)V")                  \
   V(g_create_overlay_surface2_method, createOverlaySurface2,                  \
     "()Lio/flutter/embedding/engine/FlutterOverlaySurface;")                  \
   V(g_destroy_overlay_surface2_method, destroyOverlaySurface2, "()V")         \
@@ -419,6 +419,17 @@ static void UpdateDisplayMetrics(JNIEnv* env,
                                  jobject jcaller,
                                  jlong shell_holder) {
   ANDROID_SHELL_HOLDER->UpdateDisplayMetrics();
+}
+
+// The NDK supports timeline tagging on Android 14 before the public Java API.
+static void SetFrameTimeline(JNIEnv* env,
+                             jobject,
+                             jobject transaction,
+                             jlong vsync_id) {
+  const auto& api = impeller::android::GetProcTable();
+  auto* native = api.ASurfaceTransaction_fromJava(env, transaction);
+  FML_CHECK(native);
+  api.ASurfaceTransaction_setFrameTimeline(native, vsync_id);
 }
 
 // Forward a changed vote from the attached Flutter view.
@@ -924,6 +935,11 @@ bool RegisterApi(JNIEnv* env) {
           .name = "nativeUpdateDisplayMetrics",
           .signature = "(J)V",
           .fnPtr = reinterpret_cast<void*>(&UpdateDisplayMetrics),
+      },
+      {
+          .name = "nativeSetFrameTimeline",
+          .signature = "(Landroid/view/SurfaceControl$Transaction;J)V",
+          .fnPtr = reinterpret_cast<void*>(&SetFrameTimeline),
       },
       {
           .name = "nativeSetLayerFrameRate",
@@ -2077,7 +2093,7 @@ void PlatformViewAndroidJNIImpl::swapTransaction() {
   FML_CHECK(fml::jni::CheckException(env));
 }
 
-void PlatformViewAndroidJNIImpl::applyTransaction() {
+void PlatformViewAndroidJNIImpl::applyTransaction(FrameTimeline timeline) {
   JNIEnv* env = fml::jni::AttachCurrentThread();
 
   auto java_object = java_object_.get(env);
@@ -2085,7 +2101,10 @@ void PlatformViewAndroidJNIImpl::applyTransaction() {
     return;
   }
 
-  env->CallVoidMethod(java_object.obj(), g_apply_transaction_method);
+  env->CallVoidMethod(java_object.obj(), g_apply_transaction_method,
+                      static_cast<jlong>(timeline.vsync_id),
+                      static_cast<jlong>(timeline.deadline_nanos),
+                      static_cast<jlong>(timeline.presentation_nanos));
 
   FML_CHECK(fml::jni::CheckException(env));
 }

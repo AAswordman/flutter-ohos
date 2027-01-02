@@ -757,7 +757,8 @@ class Rasterizer final : public SnapshotDelegate,
       int64_t view_id,
       flutter::LayerTree& layer_tree,
       float device_pixel_ratio,
-      std::optional<fml::TimePoint> presentation_time);
+      std::optional<fml::TimePoint> presentation_time,
+      FrameTimeline timeline);
 
   // Skips drawing the layer tree if there is no damage in surface.
   bool ShouldSkipNoDamageLayerTree(flutter::LayerTree& layer_tree,

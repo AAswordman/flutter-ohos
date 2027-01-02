@@ -35,6 +35,12 @@ static Choreographer::FrameTimePoint ClockMonotonicNanosToFrameTimePoint(
   return Choreographer::FrameTimePoint{std::chrono::nanoseconds(p_nanos)};
 }
 
+// The callback's timeline data is valid only during this invocation.
+void Choreographer::PostVsyncCallback(AChoreographer_vsyncCallback callback,
+                                      void* data) const {
+  GetProcTable().AChoreographer_postVsyncCallback(instance_, callback, data);
+}
+
 bool Choreographer::PostFrameCallback(FrameCallback callback) const {
   if (!callback || !IsValid()) {
     return false;

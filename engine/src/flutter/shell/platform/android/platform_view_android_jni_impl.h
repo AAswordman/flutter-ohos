@@ -112,7 +112,7 @@ class PlatformViewAndroidJNIImpl final : public PlatformViewAndroidJNI {
 
   void swapTransaction() override;
 
-  void applyTransaction() override;
+  void applyTransaction(FrameTimeline timeline) override;
 
   std::unique_ptr<PlatformViewAndroidJNI::OverlayMetadata>
   createOverlaySurface2() override;

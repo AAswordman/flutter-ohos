@@ -11,6 +11,7 @@
 #include "flutter/common/graphics/gl_context_switch.h"
 #include "flutter/display_list/dl_builder.h"
 #include "flutter/display_list/skia/dl_sk_canvas.h"
+#include "flutter/flow/frame_timeline.h"
 #include "flutter/fml/macros.h"
 #include "flutter/fml/time/time_point.h"
 
@@ -105,6 +106,8 @@ class SurfaceFrame {
     // presentViewController page transition, then this will cause CoreAnimation
     // assertion errors and exit the app.
     bool present_with_transaction = false;
+
+    FrameTimeline timeline = {};
   };
 
   bool Encode();

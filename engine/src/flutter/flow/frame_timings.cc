@@ -40,9 +40,10 @@ const char* StateToString(FrameTimingsRecorder::State state) {
 
 std::atomic<uint64_t> FrameTimingsRecorder::frame_number_gen_ = {1};
 
-FrameTimingsRecorder::FrameTimingsRecorder()
+FrameTimingsRecorder::FrameTimingsRecorder(FrameTimeline timeline)
     : frame_number_(frame_number_gen_++),
-      frame_number_trace_arg_val_(std::to_string(frame_number_)) {}
+      frame_number_trace_arg_val_(std::to_string(frame_number_)),
+      timeline_(timeline) {}
 
 FrameTimingsRecorder::FrameTimingsRecorder(uint64_t frame_number)
     : frame_number_(frame_number),
@@ -245,6 +246,7 @@ std::unique_ptr<FrameTimingsRecorder> FrameTimingsRecorder::CloneUntil(
   recorder->state_ = state;
 
   if (state >= State::kVsync) {
+    recorder->timeline_ = timeline_;
     recorder->vsync_start_ = vsync_start_;
     recorder->vsync_target_ = vsync_target_;
   }

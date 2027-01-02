@@ -73,6 +73,10 @@ class Choreographer {
   ///
   bool PostFrameCallback(FrameCallback callback) const;
 
+  /// Registers the single native frame callback on Android 13 and later.
+  void PostVsyncCallback(AChoreographer_vsyncCallback callback,
+                         void* data) const;
+
  private:
   AChoreographer* instance_ = nullptr;
 

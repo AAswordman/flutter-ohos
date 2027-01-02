@@ -96,6 +96,12 @@ bool SurfaceTransaction::SetContents(
 }
 
 // Android 16 added AT_LEAST. Keep ABI values compatible with older NDKs.
+// Keep two ready buffers from overwriting each other in one composition.
+void SurfaceTransaction::EnableBackPressure(const SurfaceControl& control) {
+  GetProcTable().ASurfaceTransaction_setEnableBackPressure(
+      transaction_.get().tx, control.GetHandle(), true);
+}
+
 void SurfaceTransaction::SetFrameRate(const SurfaceControl& control, float rate) {
   constexpr int8_t kAtLeast = 2;
   constexpr int8_t kFixedSource = 1;

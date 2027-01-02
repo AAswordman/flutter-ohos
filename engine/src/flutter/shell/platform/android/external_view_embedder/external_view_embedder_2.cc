@@ -62,10 +62,13 @@ void AndroidExternalViewEmbedder2::SubmitFlutterView(
   TRACE_EVENT0("flutter", "AndroidExternalViewEmbedder2::SubmitFlutterView");
 
   if (!FrameHasPlatformLayers() && views_visible_last_frame_.empty()) {
+    const auto timeline = frame->submit_info().timeline;
     frame->Submit();
     jni_facade_->swapTransaction();
     task_runners_.GetPlatformTaskRunner()->PostTask(
-        [jni_facade = jni_facade_]() { jni_facade->applyTransaction(); });
+        [jni_facade = jni_facade_, timeline]() {
+          jni_facade->applyTransaction(timeline);
+        });
     return;
   }
 

@@ -28,7 +28,9 @@ class VsyncWaiterAndroid final : public VsyncWaiter {
   // |VsyncWaiter|
   void AwaitVSync() override;
 
-  static void OnVsyncFromNDK(int64_t frame_nanos, void* data);
+  static void OnVsyncFromNDK(int64_t frame_nanos,
+                             void* data,
+                             FrameTimeline timeline = {});
 
   static void OnVsyncFromJava(JNIEnv* env,
                               jclass jcaller,
@@ -38,7 +40,8 @@ class VsyncWaiterAndroid final : public VsyncWaiter {
 
   static void ConsumePendingCallback(std::weak_ptr<VsyncWaiter>* weak_this,
                                      fml::TimePoint frame_start_time,
-                                     fml::TimePoint frame_target_time);
+                                     fml::TimePoint frame_target_time,
+                                     FrameTimeline timeline = {});
 
   static void OnUpdateRefreshRate(JNIEnv* env,
                                   jclass jcaller,

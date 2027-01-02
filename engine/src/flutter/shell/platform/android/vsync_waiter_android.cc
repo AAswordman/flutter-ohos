@@ -36,6 +36,31 @@ void VsyncWaiterAndroid::AwaitVSync() {
         task_runners_.GetUITaskRunner(), [weak_this]() {
           const auto& choreographer =
               impeller::android::Choreographer::GetInstance();
+          // Copy the preferred Android target before the native callback
+          // returns.
+          if (impeller::android::GetProcTable()
+                  .AChoreographer_postVsyncCallback) {
+            choreographer.PostVsyncCallback(
+                [](const AChoreographerFrameCallbackData* data, void* baton) {
+                  const auto& api = impeller::android::GetProcTable();
+                  const size_t index =
+                      api.AChoreographerFrameCallbackData_getPreferredFrameTimelineIndex(
+                          data);
+                  const FrameTimeline timeline = {
+                      api.AChoreographerFrameCallbackData_getFrameTimelineVsyncId(
+                          data, index),
+                      api.AChoreographerFrameCallbackData_getFrameTimelineDeadlineNanos(
+                          data, index),
+                      api.AChoreographerFrameCallbackData_getFrameTimelineExpectedPresentationTimeNanos(
+                          data, index)};
+                  OnVsyncFromNDK(
+                      api.AChoreographerFrameCallbackData_getFrameTimeNanos(
+                          data),
+                      baton, timeline);
+                },
+                weak_this);
+            return;
+          }
           choreographer.PostFrameCallback([weak_this](auto time) {
             auto time_ns =
                 std::chrono::time_point_cast<std::chrono::nanoseconds>(time)
@@ -61,7 +86,9 @@ void VsyncWaiterAndroid::AwaitVSync() {
 }
 
 // static
-void VsyncWaiterAndroid::OnVsyncFromNDK(int64_t frame_nanos, void* data) {
+void VsyncWaiterAndroid::OnVsyncFromNDK(int64_t frame_nanos,
+                                        void* data,
+                                        FrameTimeline timeline) {
   auto frame_time = fml::TimePoint::FromEpochDelta(
       fml::TimeDelta::FromNanoseconds(frame_nanos));
   auto now = fml::TimePoint::Now();
@@ -77,7 +104,7 @@ void VsyncWaiterAndroid::OnVsyncFromNDK(int64_t frame_nanos, void* data) {
                    target_time.ToEpochDelta().ToMicroseconds());
 
   auto* weak_this = reinterpret_cast<std::weak_ptr<VsyncWaiter>*>(data);
-  ConsumePendingCallback(weak_this, frame_time, target_time);
+  ConsumePendingCallback(weak_this, frame_time, target_time, timeline);
 }
 
 // static
@@ -104,12 +131,14 @@ void VsyncWaiterAndroid::OnVsyncFromJava(JNIEnv* env,
 void VsyncWaiterAndroid::ConsumePendingCallback(
     std::weak_ptr<VsyncWaiter>* weak_this,
     fml::TimePoint frame_start_time,
-    fml::TimePoint frame_target_time) {
+    fml::TimePoint frame_target_time,
+    FrameTimeline timeline) {
   auto shared_this = weak_this->lock();
   delete weak_this;
 
   if (shared_this) {
-    shared_this->FireCallback(frame_start_time, frame_target_time);
+    shared_this->FireCallback(frame_start_time, frame_target_time, true,
+                              timeline);
   }
 }
 

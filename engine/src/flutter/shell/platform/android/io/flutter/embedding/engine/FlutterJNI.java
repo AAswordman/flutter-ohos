@@ -1345,6 +1345,8 @@ public class FlutterJNI {
     }
   }
 
+  private native void nativeSetFrameTimeline(SurfaceControl.Transaction transaction, long vsyncId);
+
   private native void nativeSetLayerFrameRate(long nativeShellHolderId, float rate);
 
   @SuppressWarnings("unused")
@@ -1368,11 +1370,17 @@ public class FlutterJNI {
   @SuppressWarnings("unused")
   @SuppressLint("NewApi")
   @UiThread
-  public void applyTransactions() {
+  public void applyTransactions(long vsyncId, long deadlineNanos, long presentationNanos) {
     if (platformViewsController2 == null) {
       throw new RuntimeException("");
     }
-    platformViewsController2.applyTransactions();
+    platformViewsController2.applyTransactions(vsyncId, deadlineNanos, presentationNanos);
+  }
+
+  /** Tag the same transaction that carries the rendered buffer. */
+  @UiThread
+  public void setFrameTimeline(@NonNull SurfaceControl.Transaction transaction, long vsyncId) {
+    nativeSetFrameTimeline(transaction, vsyncId);
   }
 
   @SuppressWarnings("unused")

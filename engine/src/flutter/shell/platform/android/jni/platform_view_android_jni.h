@@ -10,6 +10,7 @@
 #include "flutter/fml/mapping.h"
 
 #include "flutter/flow/embedded_views.h"
+#include "flutter/flow/frame_timeline.h"
 #include "flutter/lib/ui/window/platform_message.h"
 #include "flutter/shell/platform/android/surface/android_native_window.h"
 
@@ -233,7 +234,7 @@ class PlatformViewAndroidJNI {
 
   virtual void swapTransaction() = 0;
 
-  virtual void applyTransaction() = 0;
+  virtual void applyTransaction(FrameTimeline timeline) = 0;
 
   virtual std::unique_ptr<PlatformViewAndroidJNI::OverlayMetadata>
   createOverlaySurface2() = 0;

@@ -98,7 +98,7 @@ public class PlatformViewsController2Test {
     assertEquals(id + 1, activity.getWindow().getAttributes().preferredDisplayModeId);
     verify(jni, never()).setLayerFrameRate(anyFloat());
     controller.swapTransactions();
-    controller.applyTransactions();
+    controller.applyTransactions(-1, 0, 0);
     assertEquals(0, activity.getWindow().getAttributes().preferredDisplayModeId);
     verify(jni).setLayerFrameRate(120f);
     controller.onSurfaceDestroyed();
@@ -132,7 +132,7 @@ public class PlatformViewsController2Test {
     controller.attachToView(view);
     controller.createTransaction();
     controller.swapTransactions();
-    controller.applyTransactions();
+    controller.applyTransactions(-1, 0, 0);
     MotionEvent down = MotionEvent.obtain(0, 0, MotionEvent.ACTION_DOWN, 0, 0, 0);
     controller.onFrameRateInput(down);
     controller.onFrameRateInput(down);
@@ -147,6 +147,56 @@ public class PlatformViewsController2Test {
     controller.onDetachedFromJNI();
   }
 
+  /** Only real commits release capacity, including for an expired third frame. */
+  @Test
+  @Config(sdk = 34)
+  public void directFramesRespectTargetsAndCommitCapacity() {
+    PlatformViewsController2 controller = new PlatformViewsController2();
+    FlutterView view = mock(FlutterView.class);
+    when(view.isAttachedToWindow()).thenReturn(true);
+    FlutterJNI jni = mock(FlutterJNI.class);
+    controller.setFlutterJNI(jni);
+    controller.attachToView(view);
+    SurfaceControl.Transaction first = mock(SurfaceControl.Transaction.class);
+    SurfaceControl.Transaction second = mock(SurfaceControl.Transaction.class);
+    SurfaceControl.Transaction third = mock(SurfaceControl.Transaction.class);
+    SurfaceControl.Transaction late = mock(SurfaceControl.Transaction.class);
+    java.util.ArrayDeque<SurfaceControl.TransactionCommittedListener> commits =
+        new java.util.ArrayDeque<>();
+    for (SurfaceControl.Transaction tx : Arrays.asList(first, second, third, late)) {
+      doAnswer(invocation -> {
+        commits.addLast(invocation.getArgument(1));
+        return tx;
+      }).when(tx).addTransactionCommittedListener(any(), any());
+    }
+    long deadline = System.nanoTime() + 10000000000L;
+    controller.submitDirect(first, 41, deadline, deadline + 1);
+    controller.submitDirect(second, 42, deadline, deadline + 2);
+    controller.submitDirect(third, 43, deadline, deadline + 3);
+    controller.submitDirect(late, 44, 1, deadline + 4);
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+        .idleFor(java.time.Duration.ofMillis(40));
+    verify(jni).setFrameTimeline(first, 41);
+    verify(jni).setFrameTimeline(second, 42);
+    verify(third, never()).apply();
+    commits.removeFirst().onTransactionCommitted();
+    verify(jni).setFrameTimeline(third, 43);
+    verify(third).apply();
+    commits.removeFirst().onTransactionCommitted();
+    verify(late, never()).apply();
+    commits.removeFirst().onTransactionCommitted();
+    verify(late).apply();
+    verify(jni, never()).setFrameTimeline(eq(late), anyLong());
+    controller.onSurfaceDestroyed();
+    controller.submitDirect(first, -1, 0, 0);
+    controller.submitDirect(second, -1, 0, 0);
+    commits.removeFirst().onTransactionCommitted();
+    verify(second, times(1)).apply();
+    commits.removeFirst().onTransactionCommitted();
+    verify(second, times(2)).apply();
+    controller.detachFromView();
+  }
+
   @Test
   @Config(sdk = 34)
   public void emptyFramePreservesOrderAndOnlyAppliedTransactionsAreReused() {
@@ -154,19 +204,19 @@ public class PlatformViewsController2Test {
     controller.swapTransactions();
     SurfaceControl.Transaction first = controller.createTransaction();
     controller.swapTransactions();
-    controller.applyTransactions(); // Consume only the empty frame.
+    controller.applyTransactions(-1, 0, 0); // Consume only the empty frame.
     SurfaceControl.Transaction second = controller.createTransaction();
     assertNotSame(first, second);
     controller.swapTransactions();
-    controller.applyTransactions();
+    controller.applyTransactions(-1, 0, 0);
     assertSame(first, controller.createTransaction());
     controller.swapTransactions();
-    controller.applyTransactions();
-    controller.applyTransactions();
+    controller.applyTransactions(-1, 0, 0);
+    controller.applyTransactions(-1, 0, 0);
     controller.onDetachedFromJNI();
     assertNotSame(second, controller.createTransaction());
     controller.swapTransactions();
-    controller.applyTransactions();
+    controller.applyTransactions(-1, 0, 0);
     controller.onDetachedFromJNI();
   }
 
@@ -269,13 +319,13 @@ public class PlatformViewsController2Test {
     controller.onEndFrame();
     SurfaceControl.Transaction direct = controller.createTransaction();
     controller.swapTransactions();
-    controller.applyTransactions();
+    controller.applyTransactions(-1, 0, 0);
     assertNotSame(direct, controller.createTransaction());
     org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
         .idleFor(java.time.Duration.ofMillis(40));
     assertSame(direct, controller.createTransaction());
     controller.swapTransactions();
-    controller.applyTransactions();
+    controller.applyTransactions(-1, 0, 0);
     controller.detachFromView();
     controller.onDetachedFromJNI();
   }
