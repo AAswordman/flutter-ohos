@@ -78,6 +78,9 @@ class VsyncWaiter : public std::enable_shared_from_this<VsyncWaiter> {
 
  private:
   std::mutex callback_mutex_;
+  // One native wakeup can serve both a frame and secondary input callbacks.
+  // Protected by callback_mutex_, including the interval before either arrives.
+  bool vsync_pending_ = false;
   Callback callback_;
   std::unordered_map<uintptr_t, fml::closure> secondary_callbacks_;
 

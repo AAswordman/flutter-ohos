@@ -41,11 +41,10 @@ void VsyncWaiter::AsyncWaitForVsync(const Callback& callback) {
       return;
     }
     callback_ = callback;
-    if (!secondary_callbacks_.empty()) {
-      // Return directly as `AwaitVSync` is already called by
-      // `ScheduleSecondaryCallback`.
+    if (vsync_pending_) {
       return;
     }
+    vsync_pending_ = true;
   }
   AwaitVSync();
 }
@@ -62,7 +61,6 @@ void VsyncWaiter::ScheduleSecondaryCallback(uintptr_t id,
 
   {
     std::scoped_lock lock(callback_mutex_);
-    bool secondary_callbacks_originally_empty = secondary_callbacks_.empty();
     auto [_, inserted] = secondary_callbacks_.emplace(id, callback);
     if (!inserted) {
       // Multiple schedules must result in a single callback per frame interval.
@@ -70,16 +68,10 @@ void VsyncWaiter::ScheduleSecondaryCallback(uintptr_t id,
                            "MultipleCallsToSecondaryVsyncInFrameInterval");
       return;
     }
-    if (callback_) {
-      // Return directly as `AwaitVSync` is already called by
-      // `AsyncWaitForVsync`.
+    if (vsync_pending_) {
       return;
     }
-    if (!secondary_callbacks_originally_empty) {
-      // Return directly as `AwaitVSync` is already called by
-      // `ScheduleSecondaryCallback`.
-      return;
-    }
+    vsync_pending_ = true;
   }
   AwaitVSyncForSecondaryCallback();
 }
@@ -92,22 +84,29 @@ void VsyncWaiter::FireCallback(fml::TimePoint frame_start_time,
 
   Callback callback;
   std::vector<fml::closure> secondary_callbacks;
+  bool request_next_vsync = false;
 
   {
     std::scoped_lock lock(callback_mutex_);
-    callback = std::move(callback_);
+    if (!vsync_pending_) {
+      TRACE_EVENT_INSTANT0("flutter", "MismatchedFrameCallback");
+      return;
+    }
+    callback_.swap(callback);
+    // Android delivers a one-shot native timeline. Reserve the next wakeup
+    // while processing input, before the next pointer packet reaches Flutter.
+    // No input on that wakeup ends the reservation without drawing a frame.
+    request_next_vsync =
+        timeline.vsync_id >= 0 && !secondary_callbacks_.empty();
+    vsync_pending_ = request_next_vsync;
     for (auto& pair : secondary_callbacks_) {
       secondary_callbacks.push_back(std::move(pair.second));
     }
     secondary_callbacks_.clear();
   }
 
-  if (!callback && secondary_callbacks.empty()) {
-    // This means that the vsync waiter implementation fired a callback for a
-    // request we did not make. This is a paranoid check but we still want to
-    // make sure we catch misbehaving vsync implementations.
-    TRACE_EVENT_INSTANT0("flutter", "MismatchedFrameCallback");
-    return;
+  if (request_next_vsync) {
+    AwaitVSync();
   }
 
   if (callback) {

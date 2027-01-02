@@ -21,6 +21,7 @@ class TestVsyncWaiter : public VsyncWaiter {
   explicit TestVsyncWaiter(const TaskRunners& task_runners)
       : VsyncWaiter(task_runners) {}
 
+  using VsyncWaiter::FireCallback;
   int await_vsync_call_count_ = 0;
 
  protected:
@@ -44,6 +45,36 @@ TEST(VsyncWaiterTest, NoUnneededAwaitVsync) {
 
   vsync_waiter.ScheduleSecondaryCallback(2, [] {});
   EXPECT_EQ(vsync_waiter.await_vsync_call_count_, 1);
+}
+
+// Input reserves one wakeup. The next frame reuses it, and idle stops it.
+TEST(VsyncWaiterTest, InputReservesOneNativeTimeline) {
+  fml::MessageLoop::EnsureInitializedForCurrentThread();
+  auto runner = fml::MessageLoop::GetCurrent().GetTaskRunner();
+  TestVsyncWaiter waiter({"input", runner, runner, runner, runner});
+  auto now = fml::TimePoint::Now();
+  waiter.ScheduleSecondaryCallback(1, [] {});
+  EXPECT_EQ(waiter.await_vsync_call_count_, 1);
+  waiter.FireCallback(now, now, false, FrameTimeline{11, 20, 30});
+  EXPECT_EQ(waiter.await_vsync_call_count_, 2);
+  int64_t delivered_id = -1;
+  waiter.AsyncWaitForVsync(
+      [&](std::unique_ptr<FrameTimingsRecorder> timings) {
+        EXPECT_EQ(delivered_id, -1);
+        delivered_id = timings->GetFrameTimeline().vsync_id;
+      });
+  waiter.ScheduleSecondaryCallback(1, [] {});
+  EXPECT_EQ(waiter.await_vsync_call_count_, 2);
+  waiter.FireCallback(now, now, false, FrameTimeline{12, 30, 40});
+  EXPECT_EQ(waiter.await_vsync_call_count_, 3);
+  waiter.FireCallback(now, now, false, FrameTimeline{13, 40, 50});
+  EXPECT_EQ(waiter.await_vsync_call_count_, 3);
+  waiter.ScheduleSecondaryCallback(1, [] {});
+  EXPECT_EQ(waiter.await_vsync_call_count_, 4);
+  waiter.FireCallback(now, now, false);
+  EXPECT_EQ(waiter.await_vsync_call_count_, 4);
+  fml::MessageLoop::GetCurrent().RunExpiredTasksNow();
+  EXPECT_EQ(delivered_id, 12);
 }
 
 }  // namespace testing

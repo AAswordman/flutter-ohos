@@ -256,21 +256,17 @@ void Animator::RequestFrame(bool regenerate_layer_trees) {
     return;
   }
 
-  // The AwaitVSync is going to call us back at the next VSync. However, we want
-  // to be reasonably certain that the UI thread is not in the middle of a
-  // particularly expensive callout. We post the AwaitVSync to run right after
-  // an idle. This does NOT provide a guarantee that the UI thread has not
-  // started an expensive operation right after posting this message however.
-  // To support that, we need edge triggered wakes on VSync.
-
+  // Register before returning to the event loop so an input-triggered frame
+  // can use a vsync that is already about to be dispatched.
+  AwaitVSync();
+  frame_scheduled_ = true;
   task_runners_.GetUITaskRunner()->PostTask(
       [self = weak_factory_.GetWeakPtr()]() {
-        if (!self) {
+        if (!self || !self->has_rendered_) {
           return;
         }
-        self->AwaitVSync();
+        self->delegate_.OnAnimatorNotifyIdle(self->dart_frame_deadline_);
       });
-  frame_scheduled_ = true;
 }
 
 void Animator::AwaitVSync() {
@@ -287,9 +283,6 @@ void Animator::AwaitVSync() {
           }
         }
       });
-  if (has_rendered_) {
-    delegate_.OnAnimatorNotifyIdle(dart_frame_deadline_);
-  }
 }
 
 void Animator::OnAllViewsRendered() {
