@@ -77,5 +77,70 @@ TEST(VsyncWaiterTest, InputReservesOneNativeTimeline) {
   EXPECT_EQ(delivered_id, 12);
 }
 
+// A missed native tick is usable once, and never past either deadline.
+TEST(VsyncWaiterTest, LateInputUsesOnlyAnOpenFrame) {
+  fml::MessageLoop::EnsureInitializedForCurrentThread();
+  auto& loop = fml::MessageLoop::GetCurrent();
+  auto runner = loop.GetTaskRunner();
+  TestVsyncWaiter waiter({"late_input", runner, runner, runner, runner});
+  const auto start = fml::TimePoint::Now();
+  const auto interval = fml::TimeDelta::FromSeconds(1);
+  const auto target = start + interval;
+  const int64_t deadline = target.ToEpochDelta().ToNanoseconds();
+  int delivered = 0;
+  waiter.ScheduleSecondaryCallback(1, [] {});
+  waiter.FireCallback(start, target, false, FrameTimeline{40, deadline, deadline});
+  waiter.ScheduleSecondaryCallback(1, [] {});
+  waiter.AsyncWaitForVsync([&](std::unique_ptr<FrameTimingsRecorder> timings) {
+    EXPECT_EQ(timings->GetFrameTimeline().vsync_id, 40);
+    EXPECT_EQ(timings->GetVsyncStartTime(), start);
+    EXPECT_EQ(timings->GetVsyncTargetTime(), target);
+    delivered++;
+  });
+  loop.RunExpiredTasksNow();
+  EXPECT_EQ(delivered, 1);
+  EXPECT_EQ(waiter.await_vsync_call_count_, 2);
+  waiter.AsyncWaitForVsync([&](std::unique_ptr<FrameTimingsRecorder> timings) {
+    EXPECT_EQ(timings->GetFrameTimeline().vsync_id, 41);
+    delivered++;
+  });
+  loop.RunExpiredTasksNow();
+  EXPECT_EQ(delivered, 1);
+  waiter.FireCallback(fml::TimePoint::Now(), target, false,
+                      FrameTimeline{41, deadline, deadline});
+  loop.RunExpiredTasksNow();
+  EXPECT_EQ(delivered, 2);
+
+  // A deadline in the past cannot be claimed even early in the interval.
+  waiter.FireCallback(fml::TimePoint::Now(), target, false,
+                      FrameTimeline{42, 1, deadline});
+  waiter.ScheduleSecondaryCallback(1, [] {});
+  waiter.AsyncWaitForVsync([&](std::unique_ptr<FrameTimingsRecorder> timings) {
+    EXPECT_EQ(timings->GetFrameTimeline().vsync_id, 43);
+    delivered++;
+  });
+  loop.RunExpiredTasksNow();
+  EXPECT_EQ(delivered, 2);
+  waiter.FireCallback(fml::TimePoint::Now(), target, false,
+                      FrameTimeline{43, deadline, deadline});
+  loop.RunExpiredTasksNow();
+  EXPECT_EQ(delivered, 3);
+
+  // A live system deadline alone does not extend the input window.
+  const auto now = fml::TimePoint::Now();
+  waiter.FireCallback(now, now, false, FrameTimeline{44, deadline, deadline});
+  waiter.ScheduleSecondaryCallback(1, [] {});
+  waiter.AsyncWaitForVsync([&](std::unique_ptr<FrameTimingsRecorder> timings) {
+    EXPECT_EQ(timings->GetFrameTimeline().vsync_id, 45);
+    delivered++;
+  });
+  loop.RunExpiredTasksNow();
+  EXPECT_EQ(delivered, 3);
+  waiter.FireCallback(fml::TimePoint::Now(), target, false,
+                      FrameTimeline{45, deadline, deadline});
+  loop.RunExpiredTasksNow();
+  EXPECT_EQ(delivered, 4);
+}
+
 }  // namespace testing
 }  // namespace flutter

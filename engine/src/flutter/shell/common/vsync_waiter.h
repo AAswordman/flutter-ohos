@@ -8,6 +8,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 
 #include "flutter/common/task_runners.h"
@@ -77,13 +78,34 @@ class VsyncWaiter : public std::enable_shared_from_this<VsyncWaiter> {
                     FrameTimeline timeline = {});
 
  private:
+  struct InputFrame {
+    fml::TimePoint start;
+    fml::TimePoint target;
+    FrameTimeline timeline;
+    bool pause_secondary_tasks;
+
+    // Match Chromium's default kWaitForLateScrollEventsDeadlineRatio.
+    bool AcceptsInput(fml::TimePoint now) const {
+      return now >= start && now < start + (target - start) * 333 / 1000 &&
+             now.ToEpochDelta().ToNanoseconds() < timeline.deadline_nanos;
+    }
+  };
+
   std::mutex callback_mutex_;
+  std::optional<InputFrame> open_input_frame_;
+  fml::TimePoint latest_native_start_;
   // One native wakeup can serve both a frame and secondary input callbacks.
   // Protected by callback_mutex_, including the interval before either arrives.
   bool vsync_pending_ = false;
   Callback callback_;
   std::unordered_map<uintptr_t, fml::closure> secondary_callbacks_;
 
+  // Dispatch an actual native tick, including a still-open input frame.
+  void PostFrameCallback(const Callback& callback,
+                         fml::TimePoint frame_start_time,
+                         fml::TimePoint frame_target_time,
+                         bool pause_secondary_tasks,
+                         FrameTimeline timeline);
   void PauseDartEventLoopTasks();
   static void ResumeDartEventLoopTasks(fml::TaskQueueId ui_task_queue_id);
 

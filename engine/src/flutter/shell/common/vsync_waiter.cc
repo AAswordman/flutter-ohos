@@ -30,6 +30,7 @@ void VsyncWaiter::AsyncWaitForVsync(const Callback& callback) {
   }
 
   TRACE_EVENT0("flutter", "AsyncWaitForVsync");
+  std::optional<InputFrame> input_frame;
 
   {
     std::scoped_lock lock(callback_mutex_);
@@ -40,11 +41,25 @@ void VsyncWaiter::AsyncWaitForVsync(const Callback& callback) {
       TRACE_EVENT_INSTANT0("flutter", "MultipleCallsToVsyncInFrameInterval");
       return;
     }
-    callback_ = callback;
-    if (vsync_pending_) {
-      return;
+    // Input registers its secondary callback before requesting a draw. Only
+    // that request may claim an unused tick. Its next wakeup stays pending.
+    if (open_input_frame_ && !secondary_callbacks_.empty() &&
+        open_input_frame_->AcceptsInput(fml::TimePoint::Now())) {
+      input_frame.swap(open_input_frame_);
+    } else {
+      open_input_frame_.reset();
+      callback_ = callback;
+      if (vsync_pending_) {
+        return;
+      }
+      vsync_pending_ = true;
     }
-    vsync_pending_ = true;
+  }
+  if (input_frame) {
+    TRACE_EVENT0("flutter", "VsyncWaiter::DispatchLateInput");
+    PostFrameCallback(callback, input_frame->start, input_frame->target,
+                      input_frame->pause_secondary_tasks, input_frame->timeline);
+    return;
   }
   AwaitVSync();
 }
@@ -93,6 +108,16 @@ void VsyncWaiter::FireCallback(fml::TimePoint frame_start_time,
       return;
     }
     callback_.swap(callback);
+    // Like Viz's missed BeginFrame, only the newest unused tick is eligible.
+    // It retains its original start, target and Android deadline as a unit.
+    open_input_frame_.reset();
+    if (timeline.vsync_id >= 0 && frame_start_time > latest_native_start_) {
+      latest_native_start_ = frame_start_time;
+      if (!callback) {
+        open_input_frame_ = InputFrame{frame_start_time, frame_target_time,
+                                      timeline, pause_secondary_tasks};
+      }
+    }
     // Android delivers a one-shot native timeline. Reserve the next wakeup
     // while processing input, before the next pointer packet reaches Flutter.
     // No input on that wakeup ends the reservation without drawing a frame.
@@ -110,45 +135,54 @@ void VsyncWaiter::FireCallback(fml::TimePoint frame_start_time,
   }
 
   if (callback) {
-    const uint64_t flow_identifier = fml::tracing::TraceNonce();
-    if (pause_secondary_tasks) {
-      PauseDartEventLoopTasks();
-    }
-
-    // The base trace ensures that flows have a root to begin from if one does
-    // not exist. The trace viewer will ignore traces that have no base event
-    // trace. While all our message loops insert a base trace trace
-    // (MessageLoop::RunExpiredTasks), embedders may not.
-    TRACE_EVENT0_WITH_FLOW_IDS("flutter", "VsyncFireCallback",
-                               /*flow_id_count=*/1,
-                               /*flow_ids=*/&flow_identifier);
-
-    TRACE_FLOW_BEGIN("flutter", kVsyncFlowName, flow_identifier);
-
-    fml::TaskQueueId ui_task_queue_id =
-        task_runners_.GetUITaskRunner()->GetTaskQueueId();
-    task_runners_.GetUITaskRunner()->PostTask(
-        [ui_task_queue_id, callback, flow_identifier, frame_start_time,
-         frame_target_time, pause_secondary_tasks, timeline]() {
-          FML_TRACE_EVENT_WITH_FLOW_IDS(
-              "flutter", kVsyncTraceName, /*flow_id_count=*/1,
-              /*flow_ids=*/&flow_identifier, "StartTime", frame_start_time,
-              "TargetTime", frame_target_time);
-          std::unique_ptr<FrameTimingsRecorder> frame_timings_recorder =
-              std::make_unique<FrameTimingsRecorder>(timeline);
-          frame_timings_recorder->RecordVsync(frame_start_time,
-                                              frame_target_time);
-          callback(std::move(frame_timings_recorder));
-          TRACE_FLOW_END("flutter", kVsyncFlowName, flow_identifier);
-          if (pause_secondary_tasks) {
-            ResumeDartEventLoopTasks(ui_task_queue_id);
-          }
-        });
+    PostFrameCallback(callback, frame_start_time, frame_target_time,
+                      pause_secondary_tasks, timeline);
   }
 
   for (auto& secondary_callback : secondary_callbacks) {
     task_runners_.GetUITaskRunner()->PostTask(secondary_callback);
   }
+}
+
+void VsyncWaiter::PostFrameCallback(const Callback& callback,
+                                    fml::TimePoint frame_start_time,
+                                    fml::TimePoint frame_target_time,
+                                    bool pause_secondary_tasks,
+                                    FrameTimeline timeline) {
+  const uint64_t flow_identifier = fml::tracing::TraceNonce();
+  if (pause_secondary_tasks) {
+    PauseDartEventLoopTasks();
+  }
+
+  // The base trace ensures that flows have a root to begin from if one does
+  // not exist. The trace viewer will ignore traces that have no base event
+  // trace. While all our message loops insert a base trace trace
+  // (MessageLoop::RunExpiredTasks), embedders may not.
+  TRACE_EVENT0_WITH_FLOW_IDS("flutter", "VsyncFireCallback",
+                             /*flow_id_count=*/1,
+                             /*flow_ids=*/&flow_identifier);
+
+  TRACE_FLOW_BEGIN("flutter", kVsyncFlowName, flow_identifier);
+
+  fml::TaskQueueId ui_task_queue_id =
+      task_runners_.GetUITaskRunner()->GetTaskQueueId();
+  task_runners_.GetUITaskRunner()->PostTask(
+      [ui_task_queue_id, callback, flow_identifier, frame_start_time,
+       frame_target_time, pause_secondary_tasks, timeline]() {
+        FML_TRACE_EVENT_WITH_FLOW_IDS(
+            "flutter", kVsyncTraceName, /*flow_id_count=*/1,
+            /*flow_ids=*/&flow_identifier, "StartTime", frame_start_time,
+            "TargetTime", frame_target_time);
+        std::unique_ptr<FrameTimingsRecorder> frame_timings_recorder =
+            std::make_unique<FrameTimingsRecorder>(timeline);
+        frame_timings_recorder->RecordVsync(frame_start_time,
+                                            frame_target_time);
+        callback(std::move(frame_timings_recorder));
+        TRACE_FLOW_END("flutter", kVsyncFlowName, flow_identifier);
+        if (pause_secondary_tasks) {
+          ResumeDartEventLoopTasks(ui_task_queue_id);
+        }
+      });
 }
 
 void VsyncWaiter::PauseDartEventLoopTasks() {
